@@ -380,6 +380,89 @@ def calibrate_corners(parent, corners):
     parent.wait_window(win)
     return st["result"]
 
+def show_on_projector(parent, images, start="paint"):
+    """Full-screen viewer for the projector computer. images: {"align": img, "paint": img}, 1920x1080.
+
+    Press F on the projector for full screen: the frame is then shown 1:1 (16:9 screen) with nothing else
+    on it. A / P switch between the alignment and painting images. Esc leaves full screen, then closes.
+    """
+    win = tk.Toplevel(parent)
+    win.title("Projector view: drag this window to the projector, then press F")
+    win.configure(bg="black")
+    win.geometry("960x540")
+    cv = tk.Canvas(win, bg="black", highlightthickness=0)
+    cv.pack(fill="both", expand=True)
+    st = {"which": start if start in images else next(iter(images)), "full": False, "cache": {}}
+
+    def redraw(_e=None):
+        w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+        s = min(w / PROJ_W, h / PROJ_H)
+        if abs(w / h - PROJ_W / PROJ_H) > 0.01:
+            s = min(s, 1.0)  # not a 16:9 screen (e.g. a monitor for a dry run): 1:1, centred
+        dw, dh = max(1, round(PROJ_W * s)), max(1, round(PROJ_H * s))
+        key = (st["which"], dw, dh)
+        if key not in st["cache"]:
+            img = images[st["which"]]
+            if img.size != (dw, dh):
+                img = img.resize((dw, dh), Image.Resampling.LANCZOS)
+            st["cache"] = {key: ImageTk.PhotoImage(img)}  # keep only the current one
+        cv.delete("all")
+        cv.create_image(w // 2, h // 2, image=st["cache"][key])
+        if not st["full"]:  # never draw help text on the canvas being painted
+            names = {"align": "ALIGN (green border)", "paint": "PAINT"}
+            keys = "   ".join(f"{k[0].upper()} = {names[k].split()[0].lower()}" for k in images)
+            cv.create_text(w // 2, 18, fill="#bbbbbb", font=("TkDefaultFont", 11),
+                           text=f"Showing {names[st['which']]}.   Drag to the projector, press F for full screen.   "
+                                f"{keys}   Esc = close")
+        cv.configure(cursor="none" if st["full"] else "")
+
+    def on_key(e):
+        k = e.keysym.lower()
+        if k == "a" and "align" in images:
+            st["which"] = "align"
+        elif k == "p" and "paint" in images:
+            st["which"] = "paint"
+        elif k in ("f", "f11"):
+            st["full"] = not st["full"]
+            win.attributes("-fullscreen", st["full"])
+        elif k == "escape":
+            if st["full"]:
+                st["full"] = False
+                win.attributes("-fullscreen", False)
+            else:
+                win.destroy()
+                return
+        else:
+            return
+        redraw()
+
+    cv.bind("<Configure>", redraw)
+    win.bind("<KeyPress>", on_key)
+    win.bind("<Double-Button-1>", lambda _e: on_key(type("E", (), {"keysym": "f"})()))
+    win.wait_visibility()
+    win.focus_force()
+    parent.wait_window(win)
+
+_OUTPUT_NAME = re.compile(r"^0[12]_(align|paint)_(.+)$")
+
+def load_projector_pair(path):
+    """If path is a 01_align_* / 02_paint_* file made by this tool, return ({"align": img, "paint": img}, which)."""
+    folder, name = os.path.split(path)
+    m = _OUTPUT_NAME.match(name)
+    if not m:
+        return None
+    which, rest = m.groups()
+    images = {}
+    for kind, prefix in (("align", "01_align_"), ("paint", "02_paint_")):
+        p = os.path.join(folder, prefix + rest)
+        try:
+            with Image.open(p) as im:
+                if im.size == (PROJ_W, PROJ_H):
+                    images[kind] = im.convert("RGB")
+        except (OSError, UnidentifiedImageError):
+            pass
+    return (images, which) if which in images else None
+
 def open_editor_dialog(root, src_img, out_dir=None):
     dialog = tk.Toplevel(root)
     dialog.title("Canvas Size & Composition Framing")
@@ -686,10 +769,15 @@ def main():
     root.withdraw()
 
     img_path = filedialog.askopenfilename(
-        title="Select Reference Photo for Painting",
+        title="Select Reference Photo (or a 01_align / 02_paint file to show it again)",
         filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp *.JPG *.JPEG *.PNG")],
     )
     if not img_path:
+        return
+
+    pair = load_projector_pair(img_path)
+    if pair:  # a file this tool made: just show it
+        show_on_projector(root, *pair)
         return
 
     try:
@@ -728,15 +816,18 @@ def main():
         messagebox.showerror("Cannot save", f"Could not write the files to {out_dir}:\n\n{e}")
         return
 
-    messagebox.showinfo(
-        "Ready for USB!",
+    if messagebox.askyesno(
+        "Files created",
         f"Created two files for {size_tag} canvas:\n\n"
         f"• {os.path.basename(align_out)}\n"
         f"• {os.path.basename(paint_out)}\n\n"
         + (f"Exact size at {ppi:.1f} px/in: keep the projector at the distance you calibrated at.\n\n" if ppi else "")
         + ("Warped onto your corners: keep the projector and canvas where they were when you set them.\n\n" if corners else "")
-        + "Copy both to your USB drive."
-    )
+        + "Copy both to a USB drive for the projector, or show them now from this computer "
+          "(projector connected by HDMI). To show them again later, pick either file when the app starts.\n\n"
+          "Show on the projector now?"
+    ):
+        show_on_projector(root, {"align": align_canvas, "paint": paint_canvas}, start="align")
 
 if __name__ == "__main__":
     main()

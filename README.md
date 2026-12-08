@@ -11,7 +11,8 @@ rule-of-thirds guides). It writes two 1920x1080 JPGs next to the photo:
 - `02_paint_<name>_<WxH>.jpg`: the same image without marks, in the same
   position, for painting
 
-Copy both to a USB drive for the projector.
+Copy both to a USB drive for the projector, or show them straight from the
+computer (see **Projector computer** below).
 
 ## Exact size (small canvases)
 
@@ -70,5 +71,27 @@ be sharp at both the near and far edges of a steeply tilted canvas.
 
 1. Install Python from https://www.python.org/downloads/ (keep **tcl/tk** ticked
    in the installer; it is by default).
-2. Double-click `run_windows.bat`. The first run installs Pillow, then the app
+2. Download this repo (GitHub: **Code → Download ZIP**) and unzip it, e.g. to
+   `Documents\artprojector`.
+3. Double-click `run_windows.bat`. The first run installs Pillow, then the app
    starts. Or from a terminal: `py -m pip install pillow` then `py prep_painting.py`.
+   Tip: right-click `run_windows.bat` → Send to → Desktop (create shortcut).
+
+## Projector computer
+
+A laptop left connected to the projector by HDMI replaces the USB drive:
+
+1. Connect by HDMI and extend the desktop to the projector (Windows: Win+P →
+   **Extend**). Set the projector display to **1920x1080, scale 100%**.
+2. On the projector: keystone 0, digital zoom off.
+3. Stop the screen going dark mid-painting: set screen off and sleep to
+   **Never** when plugged in (Windows: Settings → System → Power). Turning off
+   notifications keeps pop-ups off the canvas.
+4. After **Create Projector Files**, answer **Yes** to *Show on the projector
+   now?* To show a painting again later, pick its `01_align_…` or `02_paint_…`
+   file when the app starts: it opens straight in the projector view.
+
+In the projector view: drag the window to the projector and press **F** (or
+double-click) for full screen, which shows only the image, 1:1, with no mouse
+pointer. **A** = align image, **P** = paint image. **Esc** leaves full screen;
+Esc again closes.
