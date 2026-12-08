@@ -27,7 +27,8 @@ eye. For an exact fit, especially on small canvases:
    The box is then drawn at the canvas's real size in pixels; the dialog shows
    the largest canvas that fits at that distance.
 
-The measurement is remembered in `~/.config/artprojector/settings.json`. Measure
+The measurement is remembered in `~/.config/artprojector/settings.json`
+(Windows: `%APPDATA%\artprojector\settings.json`). Measure
 again whenever the projector moves.
 
 ## Corners (keystone: projector tilted or off to one side)
@@ -37,7 +38,8 @@ easel), the image lands as a trapezoid. Corner mode pre-warps the files so they
 land as a rectangle exactly on the canvas. It replaces the ruler calibration.
 
 1. Set the projector's own keystone correction to 0 and digital zoom off.
-2. Connect the laptop by HDMI. Set that display to 1920x1080, scale 100%.
+2. Connect the laptop by HDMI and extend the desktop to it (Windows: Win+P,
+   **Extend**). Set that display to 1920x1080, scale 100%.
 3. In the dialog, set the canvas size and orientation, then click
    **Set Corners on Projector...**. Drag the window onto the projector and press
    **F** for full screen.
@@ -63,3 +65,10 @@ be sharp at both the near and far edges of a steeply tilted canvas.
 ./install_tools.sh      # python3-tk, python3-pil, python3-pil.imagetk (needs sudo)
 ./prep_painting.py
 ```
+
+### Windows
+
+1. Install Python from https://www.python.org/downloads/ (keep **tcl/tk** ticked
+   in the installer; it is by default).
+2. Double-click `run_windows.bat`. The first run installs Pillow, then the app
+   starts. Or from a terminal: `py -m pip install pillow` then `py prep_painting.py`.

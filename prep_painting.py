@@ -2,27 +2,49 @@
 import json
 import os
 import re
+import sys
 from fractions import Fraction
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
+IS_WINDOWS = sys.platform == "win32"
+
+if IS_WINDOWS:
+    # Without this, Windows stretches the window on 125%/150% displays: blurry, and screen pixels
+    # no longer match projector pixels. Per-monitor aware (2), else system aware (older Windows).
+    try:
+        import ctypes
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except (AttributeError, OSError):
+            ctypes.windll.user32.SetProcessDPIAware()
+    except (ImportError, AttributeError, OSError):
+        pass
+
+def _missing_package(what):
+    fix = ("Run:  py -m pip install --upgrade pillow\n(or double-click run_windows.bat)" if IS_WINDOWS
+           else "Run:  sudo apt install python3-pil python3-pil.imagetk\n(or ./install_tools.sh)")
+    _r = tk.Tk()
+    _r.withdraw()
+    messagebox.showerror("Missing package", f"{what} is not installed.\n\n{fix}")
+    raise SystemExit(1)
+
+try:
+    from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
+except ImportError:
+    _missing_package("Pillow (PIL)")
 try:
     from PIL import ImageTk
 except ImportError:  # on Debian/Ubuntu ImageTk is a separate package
-    _r = tk.Tk()
-    _r.withdraw()
-    messagebox.showerror(
-        "Missing package",
-        "PIL ImageTk is not installed.\n\nRun:  sudo apt install python3-pil.imagetk\n(or ./install_tools.sh)",
-    )
-    raise SystemExit(1)
+    _missing_package("PIL ImageTk")
 
 PROJ_W, PROJ_H = 1920, 1080
 BOX_H = 600  # Base height in pixels inside the 1920x1080 frame (when not using exact size)
 MARGIN = 20  # Room around the canvas box for the alignment border and ticks
 CAL_BAR_PX = 1000  # Length of the ruler in the calibration image
-CONFIG_PATH = os.path.expanduser("~/.config/artprojector/settings.json")
+_CONFIG_DIR = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "artprojector") if IS_WINDOWS
+               else os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "artprojector"))
+CONFIG_PATH = os.path.join(_CONFIG_DIR, "settings.json")
 
 PRESETS = {
     "11 x 14 in": (11.0, 14.0),
@@ -321,8 +343,9 @@ def calibrate_corners(parent, corners):
             p = pts[st["sel"]]
             dx, dy = moves[k]
             pts[st["sel"]] = [min(max(p[0] + dx, 0.0), PROJ_W - 1.0), min(max(p[1] + dy, 0.0), PROJ_H - 1.0)]
-        elif k in ("Tab", "ISO_Left_Tab"):
-            st["sel"] = (st["sel"] + (-1 if k == "ISO_Left_Tab" else 1)) % 4
+        elif k in ("Tab", "ISO_Left_Tab"):  # Shift+Tab: ISO_Left_Tab on Linux, Tab + Shift on Windows
+            back = k == "ISO_Left_Tab" or e.state & 0x1
+            st["sel"] = (st["sel"] + (-1 if back else 1)) % 4
         elif k in ("1", "2", "3", "4"):
             st["sel"] = int(k) - 1
         elif k.lower() == "f" or k == "F11":
