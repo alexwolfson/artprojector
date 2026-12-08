@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
+import json
 import os
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
 try:
     from PIL import ImageTk
@@ -16,7 +17,10 @@ except ImportError:  # on Debian/Ubuntu ImageTk is a separate package
     raise SystemExit(1)
 
 PROJ_W, PROJ_H = 1920, 1080
-BOX_H = 600  # Base height in pixels inside the 1920x1080 frame
+BOX_H = 600  # Base height in pixels inside the 1920x1080 frame (when not using exact size)
+MARGIN = 20  # Room around the canvas box for the alignment border and ticks
+CAL_BAR_PX = 1000  # Length of the ruler in the calibration image
+CONFIG_PATH = os.path.expanduser("~/.config/artprojector/settings.json")
 
 PRESETS = {
     "11 x 14 in": (11.0, 14.0),
@@ -51,7 +55,55 @@ def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0)
     cropped = src_img.crop((left, top, left + cw, top + ch))
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
-def open_editor_dialog(root, src_img):
+def load_config():
+    try:
+        with open(CONFIG_PATH) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+def save_config(cfg):
+    try:
+        os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+        with open(CONFIG_PATH, "w") as f:
+            json.dump(cfg, f, indent=2)
+    except OSError:
+        pass  # remembering the setting is a convenience only
+
+def box_size(rw, rh, ppi=None):
+    """Canvas box in projector pixels: exact (ppi given) or fitted to BOX_H."""
+    if ppi:
+        return int(round(rw * ppi)), int(round(rh * ppi))
+    box_h = BOX_H
+    box_w = int(round(box_h * (rw / rh)))
+    if box_w > PROJ_W - 200:
+        box_w = PROJ_W - 200
+        box_h = int(round(box_w * (rh / rw)))
+    return box_w, box_h
+
+def box_fits(box_w, box_h):
+    return box_w <= PROJ_W - 2 * MARGIN and box_h <= PROJ_H - 2 * MARGIN
+
+def make_calibration_image():
+    """Black 1920x1080 frame with a 1000 px ruler to measure on the wall/canvas."""
+    img = Image.new("RGB", (PROJ_W, PROJ_H), (0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, PROJ_W - 1, PROJ_H - 1], outline=(90, 90, 90), width=4)  # projected frame edge
+    font = ImageFont.load_default(size=36)
+    x0 = (PROJ_W - CAL_BAR_PX) // 2
+    x1 = x0 + CAL_BAR_PX
+    y = PROJ_H // 2
+    d.line([(x0, y), (x1, y)], fill=(255, 255, 255), width=5)
+    for i in range(11):
+        x = x0 + i * CAL_BAR_PX // 10  # first tick at x0, last at x0 + 1000: centres exactly 1000 px apart
+        tick = 60 if i in (0, 10) else (40 if i == 5 else 22)
+        d.line([(x, y - tick), (x, y + tick)], fill=(255, 255, 255), width=3)
+    d.text((PROJ_W // 2, y - 140), "Measure from the first to the last tick", fill=(255, 255, 255), font=font, anchor="mm")
+    d.text((PROJ_W // 2, y + 130), "Enter that length (inches) as 'Measured ruler' in the app.", fill=(200, 200, 200), font=font, anchor="mm")
+    d.text((PROJ_W // 2, y + 185), "Keep the projector at this distance when painting.", fill=(200, 200, 200), font=font, anchor="mm")
+    return img
+
+def open_editor_dialog(root, src_img, out_dir=None):
     dialog = tk.Toplevel(root)
     dialog.title("Canvas Size & Composition Framing")
     dialog.resizable(False, False)
@@ -68,6 +120,10 @@ def open_editor_dialog(root, src_img):
     pan_y_var = tk.DoubleVar(value=0.0)
     zoom_var = tk.DoubleVar(value=1.0)
     thirds_var = tk.BooleanVar(value=True)
+    cfg = load_config()
+    exact_var = tk.BooleanVar(value=bool(cfg.get("exact", False)))
+    bar_var = tk.StringVar(value=f"{cfg['bar_in']:g}" if isinstance(cfg.get("bar_in"), (int, float)) else "")
+    info_var = tk.StringVar()
 
     result = {"confirmed": False}
     preview_ref = {"tk_img": None}
@@ -135,6 +191,48 @@ def open_editor_dialog(root, src_img):
         row=13, column=0, columnspan=4, sticky="w", pady=(2, 10)
     )
 
+    ttk.Separator(left_panel, orient="horizontal").grid(row=14, column=0, columnspan=4, sticky="ew", pady=6)
+    ttk.Label(left_panel, text="3. Exact Size (optional)", font=("TkDefaultFont", 10, "bold")).grid(
+        row=15, column=0, columnspan=4, sticky="w", pady=(4, 6)
+    )
+    ttk.Checkbutton(left_panel, text="Project at exact canvas size", variable=exact_var, command=lambda: update_preview()).grid(
+        row=16, column=0, columnspan=4, sticky="w"
+    )
+    ttk.Label(left_panel, text="Measured ruler:").grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
+    bar_entry = ttk.Entry(left_panel, textvariable=bar_var, width=7)
+    bar_entry.grid(row=17, column=2, sticky="w", pady=4)
+    ttk.Label(left_panel, text="in").grid(row=17, column=3, sticky="w", pady=4)
+    bar_entry.bind("<KeyRelease>", lambda _e: update_preview())
+
+    def save_calibration():
+        path = filedialog.asksaveasfilename(
+            parent=dialog, title="Save calibration image", initialdir=out_dir or os.path.expanduser("~"),
+            initialfile="00_calibrate_1000px.jpg", defaultextension=".jpg", filetypes=[("JPEG", "*.jpg")],
+        )
+        if not path:
+            return
+        try:
+            make_calibration_image().save(path, quality=95)
+        except OSError as e:
+            messagebox.showerror("Cannot save", f"Could not write {path}:\n\n{e}", parent=dialog)
+            return
+        messagebox.showinfo(
+            "Calibration image saved",
+            f"{os.path.basename(path)}\n\n"
+            "1. Put the projector where you will paint (closest position for small canvases) and focus it.\n"
+            "2. Project this image and measure the ruler from the first to the last tick, in inches.\n"
+            "3. Enter that number in 'Measured ruler' and tick 'Project at exact canvas size'.\n\n"
+            "If you move the projector, measure again.",
+            parent=dialog,
+        )
+
+    ttk.Button(left_panel, text="Save Calibration Image...", command=save_calibration).grid(
+        row=18, column=0, columnspan=4, sticky="w", pady=(2, 4)
+    )
+    ttk.Label(left_panel, textvariable=info_var, wraplength=260, justify="left").grid(
+        row=19, column=0, columnspan=4, sticky="w", pady=(2, 4)
+    )
+
     ttk.Label(right_panel, text="Canvas Crop Preview (Green = Canvas Edge)", font=("TkDefaultFont", 9, "bold")).pack(pady=(0, 6))
     preview_label = tk.Label(right_panel, bg="#1a1a1a", width=420, height=420)
     preview_label.pack()
@@ -150,10 +248,40 @@ def open_editor_dialog(root, src_img):
         short_s, long_s = min(w, h), max(w, h)
         return (short_s, long_s) if orient_var.get() == "portrait" else (long_s, short_s)
 
+    def get_ppi():
+        """(ppi, error). ppi is None when exact size is off."""
+        if not exact_var.get():
+            return None, None
+        try:
+            bar_in = float(bar_var.get())
+            if bar_in <= 0:
+                raise ValueError
+        except ValueError:
+            return None, "Enter the measured ruler length in inches (use 'Save Calibration Image...' first)."
+        return CAL_BAR_PX / bar_in, None
+
+    def update_info(dims):
+        ppi, err = get_ppi()
+        if not exact_var.get():
+            info_var.set("Off: image is sized to fit the frame; set the projector distance by eye.")
+        elif err:
+            info_var.set(err)
+        else:
+            bw, bh = box_size(*dims, ppi)
+            max_w, max_h = (PROJ_W - 2 * MARGIN) / ppi, (PROJ_H - 2 * MARGIN) / ppi
+            if box_fits(bw, bh):
+                info_var.set(f"{ppi:.1f} px/in: canvas is {bw} x {bh} px.\n"
+                             f"Largest canvas at this distance: {max_w:.1f} x {max_h:.1f} in.")
+            else:
+                info_var.set(f"Too big: needs {bw} x {bh} px, frame is {PROJ_W} x {PROJ_H}.\n"
+                             f"Largest canvas at this distance: {max_w:.1f} x {max_h:.1f} in. "
+                             "Move the projector farther away and measure again.")
+
     def update_preview():
         dims = parse_dims()
         if not dims:
             return
+        update_info(dims)
         rw, rh = dims
         max_prev = 390
         if rw >= rh:
@@ -195,12 +323,24 @@ def open_editor_dialog(root, src_img):
         if not dims:
             messagebox.showerror("Invalid Size", "Please enter positive numbers for Width and Height.", parent=dialog)
             return
+        ppi, err = get_ppi()
+        if err:
+            messagebox.showerror("Exact size", err, parent=dialog)
+            return
+        if ppi and not box_fits(*box_size(*dims, ppi)):
+            messagebox.showerror("Exact size", info_var.get(), parent=dialog)
+            return
+        new_cfg = dict(cfg, exact=exact_var.get())
+        if ppi:
+            new_cfg["bar_in"] = CAL_BAR_PX / ppi
+        save_config(new_cfg)
         result.update({
             "confirmed": True,
             "dims": dims,
             "pan_x": pan_x_var.get(),
             "pan_y": pan_y_var.get(),
             "zoom": zoom_var.get(),
+            "ppi": ppi,
         })
         dialog.destroy()
 
@@ -237,16 +377,14 @@ def main():
     except (OSError, UnidentifiedImageError) as e:
         messagebox.showerror("Cannot open image", f"Could not open {os.path.basename(img_path)}:\n\n{e}")
         return
-    settings = open_editor_dialog(root, src)
+    out_dir = os.path.dirname(img_path)
+    settings = open_editor_dialog(root, src, out_dir)
     if not settings:
         return
 
     rw, rh = settings["dims"]
-    box_h = BOX_H
-    box_w = int(round(box_h * (rw / rh)))
-    if box_w > PROJ_W - 200:
-        box_w = PROJ_W - 200
-        box_h = int(round(box_w * (rh / rw)))
+    ppi = settings.get("ppi")
+    box_w, box_h = box_size(rw, rh, ppi)
 
     x0 = (PROJ_W - box_w) // 2
     y0 = (PROJ_H - box_h) // 2
@@ -269,7 +407,6 @@ def main():
     draw.line([(x0 - 18, my), (x0, my)], fill=green, width=3)
     draw.line([(x1, my), (x1 + 18, my)], fill=green, width=3)
 
-    out_dir = os.path.dirname(img_path)
     base_name = os.path.splitext(os.path.basename(img_path))[0]
     size_tag = f"{rw:g}x{rh:g}"
     align_out = os.path.join(out_dir, f"01_align_{base_name}_{size_tag}.jpg")
@@ -293,7 +430,8 @@ def main():
         f"Created two files for {size_tag} canvas:\n\n"
         f"• {os.path.basename(align_out)}\n"
         f"• {os.path.basename(paint_out)}\n\n"
-        f"Copy both to your USB drive."
+        + (f"Exact size at {ppi:.1f} px/in: keep the projector at the distance you calibrated at.\n\n" if ppi else "")
+        + "Copy both to your USB drive."
     )
 
 if __name__ == "__main__":
