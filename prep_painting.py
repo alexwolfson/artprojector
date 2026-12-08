@@ -120,6 +120,243 @@ def make_calibration_image():
     d.text((PROJ_W // 2, y + 185), "Keep the projector at this distance when painting.", fill=(200, 200, 200), font=font, anchor="mm")
     return img
 
+def solve_linear(a, b):
+    """Solve a x = b (small dense system) by Gauss-Jordan elimination with partial pivoting."""
+    n = len(b)
+    m = [list(row) + [bv] for row, bv in zip(a, b)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-12:
+            raise ValueError("degenerate corners")
+        m[c], m[p] = m[p], m[c]
+        for r in range(n):
+            if r != c:
+                f = m[r][c] / m[c][c]
+                m[r] = [rv - f * cv for rv, cv in zip(m[r], m[c])]
+    return [m[r][n] / m[r][r] for r in range(n)]
+
+def perspective_coeffs(out_pts, in_pts):
+    """PIL PERSPECTIVE data: maps each output pixel (x, y) to an input pixel, given 4 point pairs."""
+    rows, rhs = [], []
+    for (x, y), (u, v) in zip(out_pts, in_pts):
+        rows.append([x, y, 1, 0, 0, 0, -x * u, -y * u])
+        rhs.append(u)
+        rows.append([0, 0, 0, x, y, 1, -x * v, -y * v])
+        rhs.append(v)
+    return solve_linear(rows, rhs)
+
+def quad_is_valid(pts):
+    """True if the 4 points (top-left, top-right, bottom-right, bottom-left) form a convex, clockwise quad."""
+    for i in range(4):
+        (ax, ay), (bx, by), (cx, cy) = pts[i], pts[(i + 1) % 4], pts[(i + 2) % 4]
+        if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) <= 0:
+            return False
+    return True
+
+def same_dims(a, b):
+    """Same canvas (width, height) in inches, orientation included."""
+    return bool(a and b) and abs(a[0] - b[0]) < 1e-6 and abs(a[1] - b[1]) < 1e-6
+
+def default_corners(rw, rh):
+    """Starting corners: the fitted (non-exact) box, centred."""
+    bw, bh = box_size(rw, rh)
+    x0, y0 = (PROJ_W - bw) / 2, (PROJ_H - bh) / 2
+    return [[x0, y0], [x0 + bw, y0], [x0 + bw, y0 + bh], [x0, y0 + bh]]
+
+def _draw_marks(draw, pts, mids=None):
+    """Green outline along the canvas edges plus outward ticks where the canvas centre lines meet each edge.
+
+    mids: those 4 points (top, right, bottom, left); defaults to the edges' plain midpoints.
+    """
+    green = (0, 255, 0)
+    ring = [tuple(p) for p in pts] + [tuple(pts[0])]
+    draw.line(ring, fill=green, width=3, joint="curve")
+    cx = sum(p[0] for p in pts) / 4
+    cy = sum(p[1] for p in pts) / 4
+    for i in range(4):
+        (ax, ay), (bx, by) = pts[i], pts[(i + 1) % 4]
+        mx, my = mids[i] if mids else ((ax + bx) / 2, (ay + by) / 2)
+        nx, ny = by - ay, ax - bx  # perpendicular to the edge
+        length = (nx * nx + ny * ny) ** 0.5 or 1.0
+        if nx * (mx - cx) + ny * (my - cy) < 0:  # point it away from the centre
+            nx, ny = -nx, -ny
+        draw.line([(mx, my), (mx + 18 * nx / length, my + 18 * ny / length)], fill=green, width=3)
+
+def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=None):
+    """(align, paint) 1920x1080 images.
+
+    corners (4 projector-pixel points, TL TR BR BL): the image is perspective-warped onto them (keystone).
+    Otherwise the canvas box is centred, exact size if ppi is given.
+    """
+    rw, rh = dims
+    if corners:
+        top = ((corners[1][0] - corners[0][0]) ** 2 + (corners[1][1] - corners[0][1]) ** 2) ** 0.5
+        bottom = ((corners[2][0] - corners[3][0]) ** 2 + (corners[2][1] - corners[3][1]) ** 2) ** 0.5
+        left = ((corners[3][0] - corners[0][0]) ** 2 + (corners[3][1] - corners[0][1]) ** 2) ** 0.5
+        right = ((corners[2][0] - corners[1][0]) ** 2 + (corners[2][1] - corners[1][1]) ** 2) ** 0.5
+        s = max(max(top, bottom) / rw, max(left, right) / rh)  # source as detailed as the widest projected edge
+        tw, th = max(1, round(rw * s)), max(1, round(rh * s))
+        fitted = crop_with_shift(src, tw, th, pan_x, pan_y, zoom)
+        coeffs = perspective_coeffs(corners, [(0, 0), (tw, 0), (tw, th), (0, th)])
+        paint = fitted.transform((PROJ_W, PROJ_H), Image.Transform.PERSPECTIVE, coeffs,
+                                 Image.Resampling.BICUBIC, fillcolor=(0, 0, 0))
+        # Canvas centre lines meet the edges at the warped midpoints of the source edges, not the plain midpoints
+        a, b, c, d, e, f, g, h = perspective_coeffs([(0, 0), (tw, 0), (tw, th), (0, th)], corners)
+        warp = lambda u, v: ((a * u + b * v + c) / (g * u + h * v + 1), (d * u + e * v + f) / (g * u + h * v + 1))
+        mids = [warp(tw / 2, 0), warp(tw, th / 2), warp(tw / 2, th), warp(0, th / 2)]
+        align = paint.copy()
+        _draw_marks(ImageDraw.Draw(align), corners, mids)
+        return align, paint
+
+    box_w, box_h = box_size(rw, rh, ppi)
+    x0 = (PROJ_W - box_w) // 2
+    y0 = (PROJ_H - box_h) // 2
+    x1 = x0 + box_w
+    y1 = y0 + box_h
+
+    paint = Image.new("RGB", (PROJ_W, PROJ_H), (0, 0, 0))
+    paint.paste(crop_with_shift(src, box_w, box_h, pan_x, pan_y, zoom), (x0, y0))
+
+    align = paint.copy()
+    draw = ImageDraw.Draw(align)
+    green = (0, 255, 0)
+    draw.rectangle([x0 - 2, y0 - 2, x1 + 1, y1 + 1], outline=green, width=3)
+    mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+    draw.line([(mx, y0 - 18), (mx, y0)], fill=green, width=3)
+    draw.line([(mx, y1), (mx, y1 + 18)], fill=green, width=3)
+    draw.line([(x0 - 18, my), (x0, my)], fill=green, width=3)
+    draw.line([(x1, my), (x1 + 18, my)], fill=green, width=3)
+    return align, paint
+
+CORNER_NAMES = ("Top-left", "Top-right", "Bottom-right", "Bottom-left")
+
+def calibrate_corners(parent, corners):
+    """Window for dragging 4 handles onto the canvas corners, shown full screen on the projector.
+
+    Works in projector pixels (1920x1080). On a 16:9 screen the frame fills the window; on any other
+    screen (e.g. a monitor used for a dry run) it is shown 1:1, centred. Returns the 4 points or None.
+    """
+    win = tk.Toplevel(parent)
+    win.title("Corner calibration: drag this window to the projector, then press F")
+    win.configure(bg="black")
+    win.geometry("960x540")
+    cv = tk.Canvas(win, bg="black", highlightthickness=0, cursor="crosshair")
+    cv.pack(fill="both", expand=True)
+    pts = [list(map(float, p)) for p in corners]
+    st = {"sel": 0, "drag": False, "help": True, "result": None, "full": False}
+
+    def view():
+        w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+        s = min(w / PROJ_W, h / PROJ_H)
+        if abs(w / h - PROJ_W / PROJ_H) > 0.01:
+            s = min(s, 1.0)
+        return s, (w - PROJ_W * s) / 2, (h - PROJ_H * s) / 2
+
+    def to_screen(p):
+        s, ox, oy = view()
+        return ox + p[0] * s, oy + p[1] * s
+
+    def to_proj(x, y):
+        s, ox, oy = view()
+        return [min(max((x - ox) / s, 0.0), PROJ_W - 1.0), min(max((y - oy) / s, 0.0), PROJ_H - 1.0)]
+
+    def redraw(_e=None):
+        cv.delete("all")
+        a = to_screen((0, 0))
+        b = to_screen((PROJ_W, PROJ_H))
+        cv.create_rectangle(*a, *b, outline="#555555")
+        scr = [to_screen(p) for p in pts]
+        ok = quad_is_valid(pts)
+        cv.create_polygon(*[c for p in scr for c in p], fill="#1c1c1c", outline="#ffffff" if ok else "#ff3030", width=1)
+        for i in range(4):  # lines joining opposite edge midpoints: a quick check of the perspective
+            p, q = scr[i], scr[(i + 1) % 4]
+            r, t = scr[(i + 2) % 4], scr[(i + 3) % 4]
+            if i < 2:
+                cv.create_line((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (r[0] + t[0]) / 2, (r[1] + t[1]) / 2, fill="#404040")
+        cx = sum(p[0] for p in scr) / 4
+        cy = sum(p[1] for p in scr) / 4
+        for i, (x, y) in enumerate(scr):
+            col = "#ffd000" if i == st["sel"] else "#ffffff"
+            cv.create_oval(x - 14, y - 14, x + 14, y + 14, outline=col, width=2 if i == st["sel"] else 1)
+            cv.create_line(x - 30, y, x + 31, y, fill=col)
+            cv.create_line(x, y - 30, x, y + 31, fill=col)
+            dx, dy = (x - cx), (y - cy)
+            n = (dx * dx + dy * dy) ** 0.5 or 1.0
+            cv.create_text(x + 44 * dx / n, y + 44 * dy / n, text=str(i + 1), fill=col, font=("TkDefaultFont", 14, "bold"))
+        if st["help"]:
+            p = pts[st["sel"]]
+            lines = [
+                "Drag this window onto the projector, then press F for full screen.",
+                "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
+                "Arrow keys nudge the yellow handle 1 px (Shift: 10 px). Tab or 1-4 picks a handle.",
+                "Enter = save    Esc = cancel    H = hide this text",
+                f"{CORNER_NAMES[st['sel']]}: {p[0]:.0f}, {p[1]:.0f}" + ("" if ok else "    (corners are crossed or out of order)"),
+            ]
+            cv.create_text(cx, cy, text="\n".join(lines), fill="#bbbbbb", justify="center", font=("TkDefaultFont", 12))
+
+    def nearest(x, y):
+        d = [((sx - x) ** 2 + (sy - y) ** 2) for sx, sy in (to_screen(p) for p in pts)]
+        i = min(range(4), key=d.__getitem__)
+        return i, d[i] ** 0.5
+
+    def on_press(e):
+        i, dist = nearest(e.x, e.y)
+        st["sel"] = i
+        st["drag"] = dist < 80
+        redraw()
+
+    def on_motion(e):
+        if st["drag"]:
+            pts[st["sel"]] = to_proj(e.x, e.y)
+            redraw()
+
+    def on_release(_e):
+        st["drag"] = False
+
+    def on_key(e):
+        k = e.keysym
+        step = 10 if e.state & 0x1 else 1
+        moves = {"Left": (-step, 0), "Right": (step, 0), "Up": (0, -step), "Down": (0, step)}
+        if k in moves:
+            p = pts[st["sel"]]
+            dx, dy = moves[k]
+            pts[st["sel"]] = [min(max(p[0] + dx, 0.0), PROJ_W - 1.0), min(max(p[1] + dy, 0.0), PROJ_H - 1.0)]
+        elif k in ("Tab", "ISO_Left_Tab"):
+            st["sel"] = (st["sel"] + (-1 if k == "ISO_Left_Tab" else 1)) % 4
+        elif k in ("1", "2", "3", "4"):
+            st["sel"] = int(k) - 1
+        elif k.lower() == "f" or k == "F11":
+            st["full"] = not st["full"]
+            win.attributes("-fullscreen", st["full"])
+        elif k.lower() == "h":
+            st["help"] = not st["help"]
+        elif k in ("Return", "KP_Enter"):
+            if not quad_is_valid(pts):
+                messagebox.showerror("Corners", "The corners are crossed or out of order.\n\n"
+                                     "1 = top-left, 2 = top-right, 3 = bottom-right, 4 = bottom-left.", parent=win)
+                return "break"
+            st["result"] = [[round(x, 1), round(y, 1)] for x, y in pts]
+            win.destroy()
+            return "break"
+        elif k == "Escape":
+            win.destroy()
+            return "break"
+        else:
+            return None
+        redraw()
+        return "break"  # keep Tab from moving keyboard focus
+
+    cv.bind("<Configure>", redraw)
+    cv.bind("<ButtonPress-1>", on_press)
+    cv.bind("<B1-Motion>", on_motion)
+    cv.bind("<ButtonRelease-1>", on_release)
+    win.bind("<KeyPress>", on_key)
+    win.wait_visibility()
+    win.grab_set()
+    win.focus_force()
+    parent.wait_window(win)
+    return st["result"]
+
 def open_editor_dialog(root, src_img, out_dir=None):
     dialog = tk.Toplevel(root)
     dialog.title("Canvas Size & Composition Framing")
@@ -138,7 +375,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
     zoom_var = tk.DoubleVar(value=1.0)
     thirds_var = tk.BooleanVar(value=True)
     cfg = load_config()
-    exact_var = tk.BooleanVar(value=bool(cfg.get("exact", False)))
+    mode_var = tk.StringVar(value=cfg.get("mode") or ("ruler" if cfg.get("exact") else "fit"))
+    corners_ref = {"pts": cfg.get("corners"), "dims": cfg.get("corners_dims")}
     bar_var = tk.StringVar(value=f"{cfg['bar_in']:g}" if isinstance(cfg.get("bar_in"), (int, float)) else "")
     info_var = tk.StringVar()
 
@@ -209,12 +447,15 @@ def open_editor_dialog(root, src_img, out_dir=None):
     )
 
     ttk.Separator(left_panel, orient="horizontal").grid(row=14, column=0, columnspan=4, sticky="ew", pady=6)
-    ttk.Label(left_panel, text="3. Exact Size (optional)", font=("TkDefaultFont", 10, "bold")).grid(
+    ttk.Label(left_panel, text="3. Fit to Canvas", font=("TkDefaultFont", 10, "bold")).grid(
         row=15, column=0, columnspan=4, sticky="w", pady=(4, 6)
     )
-    ttk.Checkbutton(left_panel, text="Project at exact canvas size", variable=exact_var, command=lambda: update_preview()).grid(
-        row=16, column=0, columnspan=4, sticky="w"
-    )
+    mode_row = ttk.Frame(left_panel)
+    mode_row.grid(row=16, column=0, columnspan=4, sticky="w")
+    for text, value in (("By eye", "fit"), ("Exact (ruler)", "ruler"), ("Corners (keystone)", "corners")):
+        ttk.Radiobutton(mode_row, text=text, variable=mode_var, value=value, command=lambda: update_preview()).pack(
+            side="left", padx=(0, 8)
+        )
     ttk.Label(left_panel, text="Measured ruler:").grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
     bar_entry = ttk.Entry(left_panel, textvariable=bar_var, width=7)
     bar_entry.grid(row=17, column=2, sticky="w", pady=4)
@@ -238,15 +479,30 @@ def open_editor_dialog(root, src_img, out_dir=None):
             f"{os.path.basename(path)}\n\n"
             "1. Put the projector where you will paint (closest position for small canvases) and focus it.\n"
             "2. Project this image and measure the ruler from the first to the last tick, in inches.\n"
-            "3. Enter that number in 'Measured ruler' and tick 'Project at exact canvas size'.\n\n"
+            "3. Enter that number in 'Measured ruler' and choose 'Exact (ruler)'.\n\n"
             "If you move the projector, measure again.",
             parent=dialog,
         )
 
-    ttk.Button(left_panel, text="Save Calibration Image...", command=save_calibration).grid(
-        row=18, column=0, columnspan=4, sticky="w", pady=(2, 4)
-    )
-    ttk.Label(left_panel, textvariable=info_var, wraplength=260, justify="left").grid(
+    def set_corners():
+        dims = parse_dims()
+        if not dims:
+            messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
+            return
+        start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
+        pts = calibrate_corners(dialog, start)
+        dialog.grab_set()  # the corner window took the grab
+        if pts:
+            corners_ref.update(pts=pts, dims=list(dims))
+            mode_var.set("corners")
+            save_config(dict(load_config(), corners=pts, corners_dims=list(dims)))
+        update_preview()
+
+    btns = ttk.Frame(left_panel)
+    btns.grid(row=18, column=0, columnspan=4, sticky="w", pady=(2, 4))
+    ttk.Button(btns, text="Save Calibration Image...", command=save_calibration).pack(side="left", padx=(0, 6))
+    ttk.Button(btns, text="Set Corners on Projector...", command=set_corners).pack(side="left")
+    ttk.Label(left_panel, textvariable=info_var, wraplength=300, justify="left").grid(
         row=19, column=0, columnspan=4, sticky="w", pady=(2, 4)
     )
 
@@ -266,8 +522,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
         return (short_s, long_s) if orient_var.get() == "portrait" else (long_s, short_s)
 
     def get_ppi():
-        """(ppi, error). ppi is None when exact size is off."""
-        if not exact_var.get():
+        """(ppi, error). ppi is None unless the ruler mode is on."""
+        if mode_var.get() != "ruler":
             return None, None
         try:
             bar_in = parse_inches(bar_var.get())
@@ -277,10 +533,26 @@ def open_editor_dialog(root, src_img, out_dir=None):
             return None, "Enter the measured ruler length in inches, e.g. 12 3/16 or 12.19 (use 'Save Calibration Image...' first)."
         return CAL_BAR_PX / bar_in, None
 
+    def corners_problem(dims):
+        """Why the saved corners can't be used for this canvas, or None."""
+        pts, cdims = corners_ref["pts"], corners_ref["dims"]
+        if not pts:
+            return "Click 'Set Corners on Projector...' (laptop connected to the projector by HDMI)."
+        if not same_dims(cdims, dims):
+            return (f"The corners were set for a {cdims[0]:g} x {cdims[1]:g} in canvas. "
+                    "Set them again for this canvas size and orientation.")
+        if not quad_is_valid(pts):
+            return "The saved corners are crossed or out of order. Set them again."
+        return None
+
     def update_info(dims):
         ppi, err = get_ppi()
-        if not exact_var.get():
-            info_var.set("Off: image is sized to fit the frame; set the projector distance by eye.")
+        if mode_var.get() == "corners":
+            info_var.set(corners_problem(dims) or
+                         "Corners set: the image is warped onto them, so tilt (keystone) is corrected. "
+                         "Set them again if the projector or canvas moves.")
+        elif mode_var.get() == "fit":
+            info_var.set("Image is sized to fit the frame; set the projector distance by eye.")
         elif err:
             info_var.set(err)
         else:
@@ -347,7 +619,15 @@ def open_editor_dialog(root, src_img, out_dir=None):
         if ppi and not box_fits(*box_size(*dims, ppi)):
             messagebox.showerror("Exact size", info_var.get(), parent=dialog)
             return
-        new_cfg = dict(cfg, exact=exact_var.get())
+        corners = None
+        if mode_var.get() == "corners":
+            problem = corners_problem(dims)
+            if problem:
+                messagebox.showerror("Corners", problem, parent=dialog)
+                return
+            corners = corners_ref["pts"]
+        new_cfg = dict(load_config(), mode=mode_var.get())
+        new_cfg.pop("exact", None)
         if ppi:
             new_cfg["bar_in"] = CAL_BAR_PX / ppi
         save_config(new_cfg)
@@ -358,6 +638,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
             "pan_y": pan_y_var.get(),
             "zoom": zoom_var.get(),
             "ppi": ppi,
+            "corners": corners,
         })
         dialog.destroy()
 
@@ -401,28 +682,10 @@ def main():
 
     rw, rh = settings["dims"]
     ppi = settings.get("ppi")
-    box_w, box_h = box_size(rw, rh, ppi)
-
-    x0 = (PROJ_W - box_w) // 2
-    y0 = (PROJ_H - box_h) // 2
-    x1 = x0 + box_w
-    y1 = y0 + box_h
-
-    fitted = crop_with_shift(src, box_w, box_h, settings["pan_x"], settings["pan_y"], settings["zoom"])
-
-    paint_canvas = Image.new("RGB", (PROJ_W, PROJ_H), (0, 0, 0))
-    paint_canvas.paste(fitted, (x0, y0))
-
-    align_canvas = paint_canvas.copy()
-    draw = ImageDraw.Draw(align_canvas)
-    green = (0, 255, 0)
-    draw.rectangle([x0 - 2, y0 - 2, x1 + 1, y1 + 1], outline=green, width=3)
-
-    mx, my = (x0 + x1) // 2, (y0 + y1) // 2
-    draw.line([(mx, y0 - 18), (mx, y0)], fill=green, width=3)
-    draw.line([(mx, y1), (mx, y1 + 18)], fill=green, width=3)
-    draw.line([(x0 - 18, my), (x0, my)], fill=green, width=3)
-    draw.line([(x1, my), (x1 + 18, my)], fill=green, width=3)
+    corners = settings.get("corners")
+    align_canvas, paint_canvas = render_outputs(
+        src, (rw, rh), settings["pan_x"], settings["pan_y"], settings["zoom"], ppi, corners
+    )
 
     base_name = os.path.splitext(os.path.basename(img_path))[0]
     size_tag = f"{rw:g}x{rh:g}"
@@ -448,6 +711,7 @@ def main():
         f"• {os.path.basename(align_out)}\n"
         f"• {os.path.basename(paint_out)}\n\n"
         + (f"Exact size at {ppi:.1f} px/in: keep the projector at the distance you calibrated at.\n\n" if ppi else "")
+        + ("Warped onto your corners: keep the projector and canvas where they were when you set them.\n\n" if corners else "")
         + "Copy both to your USB drive."
     )
 

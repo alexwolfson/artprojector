@@ -23,12 +23,39 @@ eye. For an exact fit, especially on small canvases:
 2. In the dialog, click **Save Calibration Image...**, project it, and measure
    the ruler from the first to the last tick (1000 px) in inches. Fractions
    are fine: `12 3/16`, `12-3/16`, `12.1875` (same for canvas width/height).
-3. Enter that as **Measured ruler** and tick **Project at exact canvas size**.
+3. Enter that as **Measured ruler** and choose **Exact (ruler)**.
    The box is then drawn at the canvas's real size in pixels; the dialog shows
    the largest canvas that fits at that distance.
 
 The measurement is remembered in `~/.config/artprojector/settings.json`. Measure
 again whenever the projector moves.
+
+## Corners (keystone: projector tilted or off to one side)
+
+If the projector isn't square to the canvas (e.g. low on a table, aimed up at an
+easel), the image lands as a trapezoid. Corner mode pre-warps the files so they
+land as a rectangle exactly on the canvas. It replaces the ruler calibration.
+
+1. Set the projector's own keystone correction to 0 and digital zoom off.
+2. Connect the laptop by HDMI. Set that display to 1920x1080, scale 100%.
+3. In the dialog, set the canvas size and orientation, then click
+   **Set Corners on Projector...**. Drag the window onto the projector and press
+   **F** for full screen.
+4. Drag handles 1-4 onto the canvas corners (1 = top-left, clockwise). Arrow keys
+   nudge 1 px, Shift+arrows 10 px, Tab or 1-4 picks a handle, H hides the help.
+   **Enter** saves, **Esc** cancels.
+5. **Create Projector Files** writes the warped `01_align` and `02_paint` images.
+
+**Check once:** play `01_align` from the USB drive (not HDMI) and confirm the
+green outline still sits on the canvas edges. Some projectors' media players
+scale or pad files differently from the HDMI input; if it's off, tell us.
+
+The corners are remembered with the canvas size they were set for. Set them
+again if the projector, the easel, or the canvas size changes. Tip: tape around
+the projector's feet so you can put it back after a bump.
+
+Keep the tilt moderate (under ~20°): the warp fixes the shape, but focus can't
+be sharp at both the near and far edges of a steeply tilted canvas.
 
 ## Setup
 
