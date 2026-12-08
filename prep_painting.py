@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import json
 import os
+import re
+from fractions import Fraction
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
@@ -54,6 +56,21 @@ def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0)
     top = (slack_y / 2.0) * (1.0 + pan_y)
     cropped = src_img.crop((left, top, left + cw, top + ch))
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+def parse_inches(text):
+    """Inches as typed on a tape measure: 12, 12.5, 3/16, 12 3/16, 12-3/16 (optional trailing " or in)."""
+    t = re.sub(r'\s*(in|inch|inches|")\s*$', "", text.strip().lower())
+    m = re.fullmatch(r"(?:(\d+(?:\.\d*)?)(?:\s+|\s*-\s*)(?=\d+/))?(\d+(?:\.\d*)?|\.\d+)(?:/(\d+))?", t)
+    if not m:
+        raise ValueError(f"not a length: {text!r}")
+    whole, num, den = m.groups()
+    if den is None:
+        value = Fraction(num)
+    elif "." in num or int(den) == 0:
+        raise ValueError(f"not a length: {text!r}")
+    else:
+        value = Fraction(int(num), int(den))
+    return float(value + Fraction(whole or 0))
 
 def load_config():
     try:
@@ -239,8 +256,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
 
     def parse_dims():
         try:
-            w = float(width_var.get())
-            h = float(height_var.get())
+            w = parse_inches(width_var.get())
+            h = parse_inches(height_var.get())
             if w <= 0 or h <= 0:
                 return None
         except ValueError:
@@ -253,11 +270,11 @@ def open_editor_dialog(root, src_img, out_dir=None):
         if not exact_var.get():
             return None, None
         try:
-            bar_in = float(bar_var.get())
+            bar_in = parse_inches(bar_var.get())
             if bar_in <= 0:
                 raise ValueError
         except ValueError:
-            return None, "Enter the measured ruler length in inches (use 'Save Calibration Image...' first)."
+            return None, "Enter the measured ruler length in inches, e.g. 12 3/16 or 12.19 (use 'Save Calibration Image...' first)."
         return CAL_BAR_PX / bar_in, None
 
     def update_info(dims):
@@ -321,7 +338,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
     def on_ok():
         dims = parse_dims()
         if not dims:
-            messagebox.showerror("Invalid Size", "Please enter positive numbers for Width and Height.", parent=dialog)
+            messagebox.showerror("Invalid Size", "Please enter positive sizes for Width and Height, e.g. 11, 11.5 or 11 1/2.", parent=dialog)
             return
         ppi, err = get_ppi()
         if err:
