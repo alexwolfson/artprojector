@@ -25,10 +25,11 @@ eye. For an exact fit, especially on small canvases:
 
 1. Put the projector where you'll paint (as close as it will focus for small
    canvases).
-2. In the dialog, click **Save Calibration Image...**, project it, and measure
+2. In the dialog, choose **Exact (ruler)** (this shows the ruler controls),
+   click **Save Calibration Image...**, project it, and measure
    the ruler from the first to the last tick (1000 px) in inches. Fractions
    are fine: `12 3/16`, `12-3/16`, `12.1875` (same for canvas width/height).
-3. Enter that as **Measured ruler** and choose **Exact (ruler)**.
+3. Enter that as **Measured ruler**.
    The box is then drawn at the canvas's real size in pixels; the dialog shows
    the largest canvas that fits at that distance.
 

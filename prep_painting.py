@@ -639,10 +639,12 @@ def open_editor_dialog(root, src_img, out_dir=None):
         ttk.Radiobutton(mode_row, text=text, variable=mode_var, value=value, command=lambda: update_preview()).pack(
             side="left", padx=(0, 8)
         )
-    ttk.Label(left_panel, text="Measured ruler:").grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
+    bar_label = ttk.Label(left_panel, text="Measured ruler:")
+    bar_label.grid(row=17, column=0, columnspan=2, sticky="w", pady=4)
     bar_entry = ttk.Entry(left_panel, textvariable=bar_var, width=7)
     bar_entry.grid(row=17, column=2, sticky="w", pady=4)
-    ttk.Label(left_panel, text="in").grid(row=17, column=3, sticky="w", pady=4)
+    bar_unit = ttk.Label(left_panel, text="in")
+    bar_unit.grid(row=17, column=3, sticky="w", pady=4)
     bar_entry.bind("<KeyRelease>", lambda _e: update_preview())
 
     def save_calibration():
@@ -659,7 +661,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
             f"{os.path.basename(path)}\n\n"
             "1. Put the projector where you will paint (closest position for small canvases) and focus it.\n"
             "2. Project this image and measure the ruler from the first to the last tick, in inches.\n"
-            "3. Enter that number in 'Measured ruler' and choose 'Exact (ruler)'.\n\n"
+            "3. Enter that number in 'Measured ruler'.\n\n"
             "If you move the projector, measure again.",
             parent=dialog,
         )
@@ -680,8 +682,19 @@ def open_editor_dialog(root, src_img, out_dir=None):
 
     btns = ttk.Frame(left_panel)
     btns.grid(row=18, column=0, columnspan=4, sticky="w", pady=(2, 4))
-    make_button(btns, "Save Calibration Image...", save_calibration, S).pack(side="left", padx=(0, 6))
-    make_button(btns, "Set Corners on Projector...", set_corners, S).pack(side="left")
+    calib_btn = make_button(btns, "Save Calibration Image...", save_calibration, S)
+    corners_btn = make_button(btns, "Set Corners on Projector...", set_corners, S)
+    corners_btn.pack(side="left")
+
+    def show_mode_controls():
+        """The ruler row and calibration image only matter in Exact (ruler) mode."""
+        ruler = mode_var.get() == "ruler"
+        for w in (bar_label, bar_entry, bar_unit):
+            w.grid() if ruler else w.grid_remove()
+        if ruler and not calib_btn.winfo_manager():
+            calib_btn.pack(side="left", padx=(0, 6), before=corners_btn)
+        elif not ruler:
+            calib_btn.pack_forget()
     info_label = ttk.Label(left_panel, textvariable=info_var, wraplength=T(300), justify="left")
     info_label.grid(row=19, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
@@ -746,6 +759,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
                              "Move the projector farther away and measure again.")
 
     def update_preview():
+        show_mode_controls()
         dims = parse_dims()
         if not dims:
             return
