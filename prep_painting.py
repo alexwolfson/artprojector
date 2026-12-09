@@ -2,9 +2,12 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from fractions import Fraction
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
 IS_WINDOWS = sys.platform == "win32"
@@ -463,6 +466,63 @@ def load_projector_pair(path):
             pass
     return (images, which) if which in images else None
 
+IMAGE_PATTERNS = "*.jpg *.jpeg *.png *.webp *.bmp *.JPG *.JPEG *.PNG"
+
+def _zenity(args):
+    """Linux: the desktop's own file picker (follows system scaling, has recent files and bookmarks).
+    Returns the chosen path, "" if cancelled, or None to fall back to Tk's picker."""
+    if IS_WINDOWS or not shutil.which("zenity"):
+        return None
+    try:
+        r = subprocess.run(["zenity", "--file-selection", *args], capture_output=True, text=True)
+    except OSError:
+        return None
+    if r.returncode == 0:
+        return r.stdout.strip()
+    return "" if r.returncode == 1 else None  # 1 = cancelled
+
+def ask_open_image(title):
+    path = _zenity([f"--title={title}", f"--file-filter=Images | {IMAGE_PATTERNS}", "--file-filter=All files | *"])
+    if path is None:
+        path = filedialog.askopenfilename(title=title, filetypes=[("Image Files", IMAGE_PATTERNS)])
+    return path
+
+def ask_save_jpg(parent, title, initialdir, initialfile):
+    path = _zenity(["--save", f"--title={title}", f"--filename={os.path.join(initialdir, initialfile)}",
+                    "--file-filter=JPEG | *.jpg *.jpeg"])
+    if path is None:
+        return filedialog.asksaveasfilename(parent=parent, title=title, initialdir=initialdir, initialfile=initialfile,
+                                            defaultextension=".jpg", filetypes=[("JPEG", "*.jpg")])
+    if path and not path.lower().endswith((".jpg", ".jpeg")):
+        path += ".jpg"
+    return path
+
+TEXT_SIZES = (1.0, 1.15, 1.3, 1.5, 1.75, 2.0)  # A- / A+ steps, saved as "text_size"
+_TK_FONTS = ("TkDefaultFont", "TkTextFont", "TkHeadingFont", "TkMenuFont", "TkFixedFont",
+             "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont")
+_base_font_sizes = {}
+_own_fonts = []  # keep references: Tk deletes a named font when its Python object is garbage-collected
+
+def saved_text_size():
+    size = load_config().get("text_size")
+    return size if isinstance(size, (int, float)) and TEXT_SIZES[0] <= size <= TEXT_SIZES[-1] else 1.0
+
+def apply_text_size(root, factor):
+    """Resize the app's text (Tk ignores the desktop's font settings). Updates open windows live."""
+    if not _base_font_sizes:
+        _own_fonts.append(tkfont.Font(root=root, name="SectionFont", family=tkfont.nametofont("TkDefaultFont").actual("family"),
+                    size=10, weight="bold"))
+        _own_fonts.append(tkfont.Font(root=root, name="CaptionFont", family=tkfont.nametofont("TkDefaultFont").actual("family"),
+                    size=9, weight="bold"))
+        for name in _TK_FONTS + ("SectionFont", "CaptionFont"):
+            try:
+                _base_font_sizes[name] = tkfont.nametofont(name).cget("size")
+            except tk.TclError:
+                pass
+    for name, base in _base_font_sizes.items():
+        size = round(abs(base) * factor)
+        tkfont.nametofont(name).configure(size=size if base > 0 else -size)  # negative = pixels
+
 def ui_scale(widget):
     """Screen scale vs a standard 96 DPI display: 1 on Linux and at Windows 100%, 2 at Windows 200%.
     Fonts scale by themselves; sizes given in pixels must be multiplied by this."""
@@ -479,6 +539,11 @@ def open_editor_dialog(root, src_img, out_dir=None):
     dialog = tk.Toplevel(root)
     S = ui_scale(dialog)
     PREV = int(420 * S)  # preview box size in screen pixels
+    text_size = {"f": saved_text_size()}
+    if not _base_font_sizes:  # normally done at startup by main()
+        apply_text_size(root, text_size["f"])
+    T = lambda px: int(px * S * text_size["f"])  # pixel sizes that should grow with the text
+    scales = []
     dialog.title("Canvas Size & Composition Framing")
     dialog.resizable(False, False)
 
@@ -513,7 +578,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
     right_panel = ttk.Frame(main_frame)
     right_panel.grid(row=0, column=1, sticky="nsew")
 
-    ttk.Label(left_panel, text="1. Canvas Size & Orientation", font=("TkDefaultFont", 10, "bold")).grid(
+    ttk.Label(left_panel, text="1. Canvas Size & Orientation", font="SectionFont").grid(
         row=0, column=0, columnspan=4, sticky="w", pady=(0, 6)
     )
     ttk.Label(left_panel, text="Preset:").grid(row=1, column=0, sticky="w", pady=3)
@@ -536,24 +601,21 @@ def open_editor_dialog(root, src_img, out_dir=None):
     )
 
     ttk.Separator(left_panel, orient="horizontal").grid(row=4, column=0, columnspan=4, sticky="ew", pady=6)
-    ttk.Label(left_panel, text="2. Shift & Zoom Inside Frame", font=("TkDefaultFont", 10, "bold")).grid(
+    ttk.Label(left_panel, text="2. Shift & Zoom Inside Frame", font="SectionFont").grid(
         row=5, column=0, columnspan=4, sticky="w", pady=(4, 6)
     )
 
     ttk.Label(left_panel, text="Shift Left / Right:").grid(row=6, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_x_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
-        row=7, column=0, columnspan=4, sticky="w", pady=(0, 8)
-    )
+    scales.append(ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_x_var, length=T(230), command=lambda _v: update_preview()))
+    scales[-1].grid(row=7, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
     ttk.Label(left_panel, text="Shift Up / Down:").grid(row=8, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
-        row=9, column=0, columnspan=4, sticky="w", pady=(0, 8)
-    )
+    scales.append(ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=T(230), command=lambda _v: update_preview()))
+    scales[-1].grid(row=9, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
     ttk.Label(left_panel, text="Zoom In:").grid(row=10, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=1.0, to=2.0, variable=zoom_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
-        row=11, column=0, columnspan=4, sticky="w", pady=(0, 8)
-    )
+    scales.append(ttk.Scale(left_panel, from_=1.0, to=2.0, variable=zoom_var, length=T(230), command=lambda _v: update_preview()))
+    scales[-1].grid(row=11, column=0, columnspan=4, sticky="w", pady=(0, 8))
     def reset_framing():
         pan_x_var.set(0.0)
         pan_y_var.set(0.0)
@@ -568,7 +630,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
     )
 
     ttk.Separator(left_panel, orient="horizontal").grid(row=14, column=0, columnspan=4, sticky="ew", pady=6)
-    ttk.Label(left_panel, text="3. Fit to Canvas", font=("TkDefaultFont", 10, "bold")).grid(
+    ttk.Label(left_panel, text="3. Fit to Canvas", font="SectionFont").grid(
         row=15, column=0, columnspan=4, sticky="w", pady=(4, 6)
     )
     mode_row = ttk.Frame(left_panel)
@@ -584,10 +646,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
     bar_entry.bind("<KeyRelease>", lambda _e: update_preview())
 
     def save_calibration():
-        path = filedialog.asksaveasfilename(
-            parent=dialog, title="Save calibration image", initialdir=out_dir or os.path.expanduser("~"),
-            initialfile="00_calibrate_1000px.jpg", defaultextension=".jpg", filetypes=[("JPEG", "*.jpg")],
-        )
+        path = ask_save_jpg(dialog, "Save calibration image", out_dir or os.path.expanduser("~"), "00_calibrate_1000px.jpg")
         if not path:
             return
         try:
@@ -623,11 +682,10 @@ def open_editor_dialog(root, src_img, out_dir=None):
     btns.grid(row=18, column=0, columnspan=4, sticky="w", pady=(2, 4))
     make_button(btns, "Save Calibration Image...", save_calibration, S).pack(side="left", padx=(0, 6))
     make_button(btns, "Set Corners on Projector...", set_corners, S).pack(side="left")
-    ttk.Label(left_panel, textvariable=info_var, wraplength=int(300 * S), justify="left").grid(
-        row=19, column=0, columnspan=4, sticky="w", pady=(2, 4)
-    )
+    info_label = ttk.Label(left_panel, textvariable=info_var, wraplength=T(300), justify="left")
+    info_label.grid(row=19, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
-    ttk.Label(right_panel, text="Canvas Crop Preview (Green = Canvas Edge)", font=("TkDefaultFont", 9, "bold")).pack(pady=(0, 6))
+    ttk.Label(right_panel, text="Canvas Crop Preview (Green = Canvas Edge)", font="CaptionFont").pack(pady=(0, 6))
     preview_label = tk.Label(right_panel, bg="#1a1a1a", width=PREV, height=PREV)
     preview_label.pack()
 
@@ -763,8 +821,28 @@ def open_editor_dialog(root, src_img, out_dir=None):
         })
         dialog.destroy()
 
+    def change_text_size(step):
+        i = min(range(len(TEXT_SIZES)), key=lambda k: abs(TEXT_SIZES[k] - text_size["f"]))
+        i = 0 if step == 0 else max(0, min(len(TEXT_SIZES) - 1, i + step))
+        text_size["f"] = TEXT_SIZES[i]
+        apply_text_size(root, text_size["f"])
+        for sc in scales:
+            sc.configure(length=T(230))
+        info_label.configure(wraplength=T(300))
+        save_config(dict(load_config(), text_size=text_size["f"]))
+
+    size_row = ttk.Frame(main_frame)
+    size_row.grid(row=1, column=0, sticky="w", pady=(14, 0))
+    ttk.Label(size_row, text="Text size:").pack(side="left", padx=(0, 6))
+    make_button(size_row, "A\u2212", lambda: change_text_size(-1), S).pack(side="left", padx=(0, 4))
+    make_button(size_row, "A+", lambda: change_text_size(+1), S).pack(side="left")
+    for keys, step in ((("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"), +1),
+                       (("<Control-minus>", "<Control-KP_Subtract>"), -1), (("<Control-0>",), 0)):
+        for key in keys:
+            dialog.bind(key, lambda _e, st=step: change_text_size(st))
+
     btn_row = ttk.Frame(main_frame)
-    btn_row.grid(row=1, column=0, columnspan=2, pady=(14, 0))
+    btn_row.grid(row=1, column=1, sticky="e", pady=(14, 0))
     make_button(btn_row, "Create Projector Files", on_ok, S, primary=True).pack(side="left", padx=8)
     make_button(btn_row, "Cancel", dialog.destroy, S).pack(side="left", padx=8)
 
@@ -782,11 +860,9 @@ def open_editor_dialog(root, src_img, out_dir=None):
 def main():
     root = tk.Tk()
     root.withdraw()
+    apply_text_size(root, saved_text_size())
 
-    img_path = filedialog.askopenfilename(
-        title="Select Reference Photo (or a 01_align / 02_paint file to show it again)",
-        filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp *.JPG *.JPEG *.PNG")],
-    )
+    img_path = ask_open_image("Select Reference Photo (or a 01_align / 02_paint file to show it again)")
     if not img_path:
         return
 

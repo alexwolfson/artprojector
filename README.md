@@ -14,6 +14,10 @@ rule-of-thirds guides). It writes two 1920x1080 JPGs next to the photo:
 Copy both to a USB drive for the projector, or show them straight from the
 computer (see **Projector computer** below).
 
+Text too small? Use **A−** / **A+** at the bottom of the dialog (or Ctrl +/−,
+Ctrl 0 to reset); the size is remembered. On Linux the file pickers are the
+desktop's own (via `zenity`, if installed).
+
 ## Exact size (small canvases)
 
 By default the image is drawn 600 px tall and you set the projector distance by
