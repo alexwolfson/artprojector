@@ -463,8 +463,22 @@ def load_projector_pair(path):
             pass
     return (images, which) if which in images else None
 
+def ui_scale(widget):
+    """Screen scale vs a standard 96 DPI display: 1 on Linux and at Windows 100%, 2 at Windows 200%.
+    Fonts scale by themselves; sizes given in pixels must be multiplied by this."""
+    return max(1.0, widget.winfo_fpixels("1i") / 96.0)
+
+def make_button(parent, text, command, scale=1.0, primary=False):
+    """A button with a visible fill. Windows draws ttk buttons flat white, so they look like text boxes."""
+    bg, fg, active = ("#2f6fd6", "white", "#2559ad") if primary else ("#dcdcdc", "black", "#c4c4c4")
+    return tk.Button(parent, text=text, command=command, bg=bg, fg=fg, activebackground=active,
+                     activeforeground=fg, relief="raised", bd=1, highlightthickness=0,
+                     padx=int(10 * scale), pady=int(3 * scale), cursor="hand2")
+
 def open_editor_dialog(root, src_img, out_dir=None):
     dialog = tk.Toplevel(root)
+    S = ui_scale(dialog)
+    PREV = int(420 * S)  # preview box size in screen pixels
     dialog.title("Canvas Size & Composition Framing")
     dialog.resizable(False, False)
 
@@ -527,17 +541,17 @@ def open_editor_dialog(root, src_img, out_dir=None):
     )
 
     ttk.Label(left_panel, text="Shift Left / Right:").grid(row=6, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_x_var, length=230, command=lambda _v: update_preview()).grid(
+    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_x_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
         row=7, column=0, columnspan=4, sticky="w", pady=(0, 8)
     )
 
     ttk.Label(left_panel, text="Shift Up / Down:").grid(row=8, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=230, command=lambda _v: update_preview()).grid(
+    ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
         row=9, column=0, columnspan=4, sticky="w", pady=(0, 8)
     )
 
     ttk.Label(left_panel, text="Zoom In:").grid(row=10, column=0, columnspan=4, sticky="w")
-    ttk.Scale(left_panel, from_=1.0, to=2.0, variable=zoom_var, length=230, command=lambda _v: update_preview()).grid(
+    ttk.Scale(left_panel, from_=1.0, to=2.0, variable=zoom_var, length=int(230 * S), command=lambda _v: update_preview()).grid(
         row=11, column=0, columnspan=4, sticky="w", pady=(0, 8)
     )
     def reset_framing():
@@ -549,7 +563,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
     ttk.Checkbutton(left_panel, text="Show guides in preview", variable=thirds_var, command=lambda: update_preview()).grid(
         row=12, column=0, columnspan=4, sticky="w", pady=(2, 6)
     )
-    ttk.Button(left_panel, text="Reset Center & Zoom", command=reset_framing).grid(
+    make_button(left_panel, "Reset Center & Zoom", reset_framing, S).grid(
         row=13, column=0, columnspan=4, sticky="w", pady=(2, 10)
     )
 
@@ -607,14 +621,14 @@ def open_editor_dialog(root, src_img, out_dir=None):
 
     btns = ttk.Frame(left_panel)
     btns.grid(row=18, column=0, columnspan=4, sticky="w", pady=(2, 4))
-    ttk.Button(btns, text="Save Calibration Image...", command=save_calibration).pack(side="left", padx=(0, 6))
-    ttk.Button(btns, text="Set Corners on Projector...", command=set_corners).pack(side="left")
-    ttk.Label(left_panel, textvariable=info_var, wraplength=300, justify="left").grid(
+    make_button(btns, "Save Calibration Image...", save_calibration, S).pack(side="left", padx=(0, 6))
+    make_button(btns, "Set Corners on Projector...", set_corners, S).pack(side="left")
+    ttk.Label(left_panel, textvariable=info_var, wraplength=int(300 * S), justify="left").grid(
         row=19, column=0, columnspan=4, sticky="w", pady=(2, 4)
     )
 
     ttk.Label(right_panel, text="Canvas Crop Preview (Green = Canvas Edge)", font=("TkDefaultFont", 9, "bold")).pack(pady=(0, 6))
-    preview_label = tk.Label(right_panel, bg="#1a1a1a", width=420, height=420)
+    preview_label = tk.Label(right_panel, bg="#1a1a1a", width=PREV, height=PREV)
     preview_label.pack()
 
     def parse_dims():
@@ -679,7 +693,7 @@ def open_editor_dialog(root, src_img, out_dir=None):
             return
         update_info(dims)
         rw, rh = dims
-        max_prev = 390
+        max_prev = PREV - int(30 * S)
         if rw >= rh:
             pw, ph = max_prev, max(40, int(round(max_prev * (rh / rw))))
         else:
@@ -693,8 +707,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
                 draw.line([(0, int(ph * frac)), (pw, int(ph * frac))], fill=(255, 255, 255), width=1)
         draw.rectangle([0, 0, pw - 1, ph - 1], outline=(0, 255, 0), width=3)
 
-        backing = Image.new("RGB", (420, 420), (26, 26, 26))
-        backing.paste(prev_crop, ((420 - pw) // 2, (420 - ph) // 2))
+        backing = Image.new("RGB", (PREV, PREV), (26, 26, 26))
+        backing.paste(prev_crop, ((PREV - pw) // 2, (PREV - ph) // 2))
         tk_img = ImageTk.PhotoImage(backing)
         preview_ref["tk_img"] = tk_img
         preview_label.configure(image=tk_img)
@@ -751,8 +765,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
 
     btn_row = ttk.Frame(main_frame)
     btn_row.grid(row=1, column=0, columnspan=2, pady=(14, 0))
-    ttk.Button(btn_row, text="Create Projector Files", command=on_ok).pack(side="left", padx=8)
-    ttk.Button(btn_row, text="Cancel", command=dialog.destroy).pack(side="left", padx=8)
+    make_button(btn_row, "Create Projector Files", on_ok, S, primary=True).pack(side="left", padx=8)
+    make_button(btn_row, "Cancel", dialog.destroy, S).pack(side="left", padx=8)
 
     update_preview()
     dialog.update_idletasks()
