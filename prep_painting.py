@@ -481,7 +481,8 @@ def open_editor_dialog(root, src_img, out_dir=None):
     zoom_var = tk.DoubleVar(value=1.0)
     thirds_var = tk.BooleanVar(value=True)
     cfg = load_config()
-    mode_var = tk.StringVar(value=cfg.get("mode") or ("ruler" if cfg.get("exact") else "fit"))
+    # Last used mode; new setups start in Corners (best with a laptop on HDMI). Old configs: exact -> ruler.
+    mode_var = tk.StringVar(value=cfg.get("mode") or ("ruler" if cfg.get("exact") else "corners"))
     corners_ref = {"pts": cfg.get("corners"), "dims": cfg.get("corners_dims")}
     bar_var = tk.StringVar(value=f"{cfg['bar_in']:g}" if isinstance(cfg.get("bar_in"), (int, float)) else "")
     info_var = tk.StringVar()
