@@ -267,6 +267,8 @@ def calibrate_corners(parent, corners):
     Works in projector pixels (1920x1080). On a 16:9 screen the frame fills the window; on any other
     screen (e.g. a monitor used for a dry run) it is shown 1:1, centred. Returns the 4 points or None.
     """
+    if not _base_font_sizes:  # normally done at startup by main()
+        apply_text_size(parent, saved_text_size())
     win = tk.Toplevel(parent)
     win.title("Corner calibration: drag this window to the projector, then press F")
     win.configure(bg="black")
@@ -313,7 +315,7 @@ def calibrate_corners(parent, corners):
             cv.create_line(x, y - 30, x, y + 31, fill=col)
             dx, dy = (x - cx), (y - cy)
             n = (dx * dx + dy * dy) ** 0.5 or 1.0
-            cv.create_text(x + 44 * dx / n, y + 44 * dy / n, text=str(i + 1), fill=col, font=("TkDefaultFont", 14, "bold"))
+            cv.create_text(x + 56 * dx / n, y + 56 * dy / n, text=str(i + 1), fill=col, font="HandleFont")
         if st["help"]:
             p = pts[st["sel"]]
             lines = [
@@ -323,7 +325,8 @@ def calibrate_corners(parent, corners):
                 "Enter = save    Esc = cancel    H = hide this text",
                 f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}" + ("" if ok else "    (corners are crossed or out of order)"),
             ]
-            cv.create_text(cx, cy, text="\n".join(lines), fill="#bbbbbb", justify="center", font=("TkDefaultFont", 12))
+            cv.create_text(cx, cy, text="\n".join(lines), fill="#bbbbbb", justify="center", font="OverlayFont",
+                           width=max(200, cv.winfo_width() - 40))  # wrap to the window
 
     def nearest(x, y):
         d = [((sx - x) ** 2 + (sy - y) ** 2) for sx, sy in (to_screen(p) for p in pts)]
@@ -421,7 +424,7 @@ def show_on_projector(parent, images, start="paint"):
         if not st["full"]:  # never draw help text on the canvas being painted
             names = {"align": "ALIGN (green border)", "paint": "PAINT"}
             keys = "   ".join(f"{k[0].upper()} = {names[k].split()[0].lower()}" for k in images)
-            cv.create_text(w // 2, 18, fill="#bbbbbb", font=("TkDefaultFont", 11),
+            cv.create_text(w // 2, 18, fill="#bbbbbb", font="TkDefaultFont",
                            text=f"Showing {names[st['which']]}.   Drag to the projector, press F for full screen.   "
                                 f"{keys}   Esc = close")
         cv.configure(cursor="none" if st["full"] else "")
@@ -517,11 +520,12 @@ def saved_text_size():
 def apply_text_size(root, factor):
     """Resize the app's text (Tk ignores the desktop's font settings). Updates open windows live."""
     if not _base_font_sizes:
-        _own_fonts.append(tkfont.Font(root=root, name="SectionFont", family=tkfont.nametofont("TkDefaultFont").actual("family"),
-                    size=10, weight="bold"))
-        _own_fonts.append(tkfont.Font(root=root, name="CaptionFont", family=tkfont.nametofont("TkDefaultFont").actual("family"),
-                    size=9, weight="bold"))
-        for name in _TK_FONTS + ("SectionFont", "CaptionFont"):
+        family = tkfont.nametofont("TkDefaultFont").actual("family")
+        for name, size, weight in (("SectionFont", 10, "bold"), ("CaptionFont", 9, "bold"),
+                                   # corner window: read on the canvas from a distance, so larger
+                                   ("OverlayFont", 16, "normal"), ("HandleFont", 20, "bold")):
+            _own_fonts.append(tkfont.Font(root=root, name=name, family=family, size=size, weight=weight))
+        for name in _TK_FONTS + ("SectionFont", "CaptionFont", "OverlayFont", "HandleFont"):
             try:
                 _base_font_sizes[name] = tkfont.nametofont(name).cget("size")
             except tk.TclError:
@@ -529,6 +533,9 @@ def apply_text_size(root, factor):
     for name, base in _base_font_sizes.items():
         size = round(abs(base) * factor)
         tkfont.nametofont(name).configure(size=size if base > 0 else -size)  # negative = pixels
+    # Linux message boxes are drawn by Tk and wrap at a fixed 3 inches: tall and narrow with larger text.
+    # Wrap at ~60 characters instead (Windows uses native boxes and ignores this).
+    root.option_add("*Dialog.msg.wrapLength", tkfont.nametofont("TkDefaultFont").measure("0") * 60, "userDefault")
 
 def ui_scale(widget):
     """Screen scale vs a standard 96 DPI display: 1 on Linux and at Windows 100%, 2 at Windows 200%.
