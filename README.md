@@ -50,7 +50,8 @@ land as a rectangle exactly on the canvas. It replaces the ruler calibration.
    **Set Corners on Projector...**. Drag the window onto the projector and press
    **F** for full screen.
 4. Drag handles 1-4 onto the canvas corners (1 = top-left, clockwise). Arrow keys
-   nudge 1 px, Shift+arrows 10 px, Tab or 1-4 picks a handle, H hides the help.
+   nudge 1 px, Shift+arrows 10 px, Alt+arrows 1/4 px (the edge softens slightly
+   rather than jumping), Tab or 1-4 picks a handle, H hides the help.
    **Enter** saves, **Esc** cancels.
 5. **Create Projector Files** writes the warped `01_align` and `02_paint` images.
 

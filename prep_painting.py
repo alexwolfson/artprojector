@@ -11,6 +11,7 @@ import tkinter.font as tkfont
 from tkinter import ttk, filedialog, messagebox
 
 IS_WINDOWS = sys.platform == "win32"
+ALT_MASK = 0x20000 if IS_WINDOWS else 0x8  # Tk event.state bit for Alt (on Windows 0x8 is Num Lock)
 
 if IS_WINDOWS:
     # Without this, Windows stretches the window on 125%/150% displays: blurry, and screen pixels
@@ -318,9 +319,9 @@ def calibrate_corners(parent, corners):
             lines = [
                 "Drag this window onto the projector, then press F for full screen.",
                 "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
-                "Arrow keys nudge the yellow handle 1 px (Shift: 10 px). Tab or 1-4 picks a handle.",
+                "Arrow keys nudge the yellow handle 1 px (Shift: 10 px, Alt: 1/4 px). Tab or 1-4 picks a handle.",
                 "Enter = save    Esc = cancel    H = hide this text",
-                f"{CORNER_NAMES[st['sel']]}: {p[0]:.0f}, {p[1]:.0f}" + ("" if ok else "    (corners are crossed or out of order)"),
+                f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}" + ("" if ok else "    (corners are crossed or out of order)"),
             ]
             cv.create_text(cx, cy, text="\n".join(lines), fill="#bbbbbb", justify="center", font=("TkDefaultFont", 12))
 
@@ -337,7 +338,7 @@ def calibrate_corners(parent, corners):
 
     def on_motion(e):
         if st["drag"]:
-            pts[st["sel"]] = to_proj(e.x, e.y)
+            pts[st["sel"]] = [round(v * 4) / 4 for v in to_proj(e.x, e.y)]  # 1/4 px, like Alt+arrow
             redraw()
 
     def on_release(_e):
@@ -345,12 +346,13 @@ def calibrate_corners(parent, corners):
 
     def on_key(e):
         k = e.keysym
-        step = 10 if e.state & 0x1 else 1
+        step = 0.25 if e.state & ALT_MASK else 10 if e.state & 0x1 else 1
         moves = {"Left": (-step, 0), "Right": (step, 0), "Up": (0, -step), "Down": (0, step)}
         if k in moves:
             p = pts[st["sel"]]
             dx, dy = moves[k]
-            pts[st["sel"]] = [min(max(p[0] + dx, 0.0), PROJ_W - 1.0), min(max(p[1] + dy, 0.0), PROJ_H - 1.0)]
+            pts[st["sel"]] = [round(min(max(p[0] + dx, 0.0), PROJ_W - 1.0), 2),
+                              round(min(max(p[1] + dy, 0.0), PROJ_H - 1.0), 2)]
         elif k in ("Tab", "ISO_Left_Tab"):  # Shift+Tab: ISO_Left_Tab on Linux, Tab + Shift on Windows
             back = k == "ISO_Left_Tab" or e.state & 0x1
             st["sel"] = (st["sel"] + (-1 if back else 1)) % 4
@@ -366,7 +368,7 @@ def calibrate_corners(parent, corners):
                 messagebox.showerror("Corners", "The corners are crossed or out of order.\n\n"
                                      "1 = top-left, 2 = top-right, 3 = bottom-right, 4 = bottom-left.", parent=win)
                 return "break"
-            st["result"] = [[round(x, 1), round(y, 1)] for x, y in pts]
+            st["result"] = [[round(x, 2), round(y, 2)] for x, y in pts]  # 2 places keeps 1/4 px nudges
             win.destroy()
             return "break"
         elif k == "Escape":
