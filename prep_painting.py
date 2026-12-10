@@ -255,6 +255,11 @@ def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=
 
 CORNER_NAMES = ("Top-left", "Top-right", "Bottom-right", "Bottom-left")
 
+def projector_window_size(win):
+    """Windowed size (16:9) before pressing F: 960x540 at 96 DPI, scaled up on high-DPI screens."""
+    w = min(int(960 * ui_scale(win)), int(win.winfo_screenwidth() * 0.8))
+    return f"{w}x{w * 9 // 16}"
+
 def calibrate_corners(parent, corners):
     """Window for dragging 4 handles onto the canvas corners, shown full screen on the projector.
 
@@ -264,7 +269,7 @@ def calibrate_corners(parent, corners):
     win = tk.Toplevel(parent)
     win.title("Corner calibration: drag this window to the projector, then press F")
     win.configure(bg="black")
-    win.geometry("960x540")
+    win.geometry(projector_window_size(win))
     cv = tk.Canvas(win, bg="black", highlightthickness=0, cursor="crosshair")
     cv.pack(fill="both", expand=True)
     pts = [list(map(float, p)) for p in corners]
@@ -392,7 +397,7 @@ def show_on_projector(parent, images, start="paint"):
     win = tk.Toplevel(parent)
     win.title("Projector view: drag this window to the projector, then press F")
     win.configure(bg="black")
-    win.geometry("960x540")
+    win.geometry(projector_window_size(win))
     cv = tk.Canvas(win, bg="black", highlightthickness=0)
     cv.pack(fill="both", expand=True)
     st = {"which": start if start in images else next(iter(images)), "full": False, "cache": {}}
