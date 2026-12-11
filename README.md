@@ -99,5 +99,8 @@ A laptop left connected to the projector by HDMI replaces the USB drive:
 
 In the projector view: drag the window to the projector and press **F** (or
 double-click) for full screen, which shows only the image, 1:1, with no mouse
-pointer. **A** = align image, **P** = paint image. **Esc** leaves full screen;
-Esc again closes.
+pointer. **A** = align image, **P** = paint image. **Space** switches the
+projection off and on, to check the painting without the projected light (no
+need to cover the lens); **B** or **.** do the same, so the "blank screen"
+button on a presentation remote works too. **Esc** leaves full screen; Esc
+again closes.

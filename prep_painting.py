@@ -397,7 +397,9 @@ def show_on_projector(parent, images, start="paint"):
     """Full-screen viewer for the projector computer. images: {"align": img, "paint": img}, 1920x1080.
 
     Press F on the projector for full screen: the frame is then shown 1:1 (16:9 screen) with nothing else
-    on it. A / P switch between the alignment and painting images. Esc leaves full screen, then closes.
+    on it. A / P switch between the alignment and painting images. Space blanks the projection (black) and
+    brings it back, to check the painting without the projected light; B and "." do the same (the blank
+    button on presentation remotes). Esc leaves full screen, then closes.
     """
     win = tk.Toplevel(parent)
     win.title("Projector view: drag this window to the projector, then press F")
@@ -405,7 +407,7 @@ def show_on_projector(parent, images, start="paint"):
     win.geometry(projector_window_size(win))
     cv = tk.Canvas(win, bg="black", highlightthickness=0)
     cv.pack(fill="both", expand=True)
-    st = {"which": start if start in images else next(iter(images)), "full": False, "cache": {}}
+    st = {"which": start if start in images else next(iter(images)), "full": False, "cache": {}, "blank": False}
 
     def redraw(_e=None):
         w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
@@ -420,21 +422,24 @@ def show_on_projector(parent, images, start="paint"):
                 img = img.resize((dw, dh), Image.Resampling.LANCZOS)
             st["cache"] = {key: ImageTk.PhotoImage(img)}  # keep only the current one
         cv.delete("all")
-        cv.create_image(w // 2, h // 2, image=st["cache"][key])
+        if not st["blank"]:
+            cv.create_image(w // 2, h // 2, image=st["cache"][key])
         if not st["full"]:  # never draw help text on the canvas being painted
             names = {"align": "ALIGN (green border)", "paint": "PAINT"}
             keys = "   ".join(f"{k[0].upper()} = {names[k].split()[0].lower()}" for k in images)
             cv.create_text(w // 2, 18, fill="#bbbbbb", font="TkDefaultFont",
-                           text=f"Showing {names[st['which']]}.   Drag to the projector, press F for full screen.   "
-                                f"{keys}   Esc = close")
+                           text=("Image OFF (Space to show).   " if st["blank"] else f"Showing {names[st['which']]}.   ")
+                                + f"Drag to the projector, press F for full screen.   {keys}   Space = off/on   Esc = close")
         cv.configure(cursor="none" if st["full"] else "")
 
     def on_key(e):
         k = e.keysym.lower()
-        if k == "a" and "align" in images:
-            st["which"] = "align"
+        if k in ("space", "b", "period"):
+            st["blank"] = not st["blank"]
+        elif k == "a" and "align" in images:
+            st["which"], st["blank"] = "align", False
         elif k == "p" and "paint" in images:
-            st["which"] = "paint"
+            st["which"], st["blank"] = "paint", False
         elif k in ("f", "f11"):
             st["full"] = not st["full"]
             win.attributes("-fullscreen", st["full"])
