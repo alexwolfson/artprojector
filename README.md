@@ -52,7 +52,8 @@ land as a rectangle exactly on the canvas. It replaces the ruler calibration.
 4. Drag handles 1-4 onto the canvas corners (1 = top-left, clockwise). Arrow keys
    nudge 1 px, Shift+arrows 10 px, Alt+arrows 1/4 px (the edge softens slightly
    rather than jumping), Tab or 1-4 picks a handle, H hides the help.
-   **Enter** saves, **Esc** cancels.
+   The photo is shown warped onto the handles as you move them; **Space** hides
+   or shows it. **Enter** saves, **Esc** cancels.
 5. **Create Projector Files** writes the warped `01_align` and `02_paint` images.
 
 **Check once:** play `01_align` from the USB drive (not HDMI) and confirm the
@@ -62,6 +63,15 @@ scale or pad files differently from the HDMI input; if it's off, tell us.
 The corners are remembered with the canvas size they were set for. Set them
 again if the projector, the easel, or the canvas size changes. Tip: tape around
 the projector's feet so you can put it back after a bump.
+
+**After a bump, mid-painting:** open the same photo again. Its canvas size,
+shift and zoom are remembered, so the framing comes back exactly. Click
+**Set Corners on Projector...**: it starts from the saved corners, with the
+photo warped live onto them. Nudge the corners until the projected lines sit
+on what is already painted (an eye, a collar edge); Space blinks the photo to
+compare. Then **Create Projector Files** again. Tip: during the first setup,
+make small pencil marks on the canvas sides where the green centre ticks land;
+they are easier to match precisely than rounded canvas corners.
 
 Keep the tilt moderate (under ~20°): the warp fixes the shape, but focus can't
 be sharp at both the near and far edges of a steeply tilted canvas.

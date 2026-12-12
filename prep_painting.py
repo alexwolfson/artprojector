@@ -261,11 +261,13 @@ def projector_window_size(win):
     w = min(int(960 * ui_scale(win)), int(win.winfo_screenwidth() * 0.8))
     return f"{w}x{w * 9 // 16}"
 
-def calibrate_corners(parent, corners):
+def calibrate_corners(parent, corners, image=None):
     """Window for dragging 4 handles onto the canvas corners, shown full screen on the projector.
 
     Works in projector pixels (1920x1080). On a 16:9 screen the frame fills the window; on any other
     screen (e.g. a monitor used for a dry run) it is shown 1:1, centred. Returns the 4 points or None.
+    image: the framed photo (canvas aspect). It is warped live onto the corners, so they can also be lined
+    up with what is already painted (after a bump); Space hides/shows it.
     """
     if not _base_font_sizes:  # normally done at startup by main()
         apply_text_size(parent, saved_text_size())
@@ -276,7 +278,8 @@ def calibrate_corners(parent, corners):
     cv = tk.Canvas(win, bg="black", highlightthickness=0, cursor="crosshair")
     cv.pack(fill="both", expand=True)
     pts = [list(map(float, p)) for p in corners]
-    st = {"sel": 0, "drag": False, "help": True, "result": None, "full": False}
+    st = {"sel": 0, "drag": False, "help": True, "result": None, "full": False,
+          "show_img": image is not None, "img_key": None, "tk_img": None}
 
     def view():
         w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
@@ -293,6 +296,19 @@ def calibrate_corners(parent, corners):
         s, ox, oy = view()
         return [min(max((x - ox) / s, 0.0), PROJ_W - 1.0), min(max((y - oy) / s, 0.0), PROJ_H - 1.0)]
 
+    def warped_image(scr, ok):
+        """The photo warped onto the handles, in window pixels (cached while nothing changes)."""
+        w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+        key = (tuple(map(tuple, pts)), w, h)
+        if key != st["img_key"]:
+            st["img_key"], st["tk_img"] = key, None
+            if ok:
+                iw, ih = image.size
+                coeffs = perspective_coeffs(scr, [(0, 0), (iw, 0), (iw, ih), (0, ih)])
+                st["tk_img"] = ImageTk.PhotoImage(image.transform(
+                    (w, h), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BILINEAR, fillcolor=(0, 0, 0)))
+        return st["tk_img"]
+
     def redraw(_e=None):
         cv.delete("all")
         a = to_screen((0, 0))
@@ -300,8 +316,12 @@ def calibrate_corners(parent, corners):
         cv.create_rectangle(*a, *b, outline="#555555")
         scr = [to_screen(p) for p in pts]
         ok = quad_is_valid(pts)
-        cv.create_polygon(*[c for p in scr for c in p], fill="#1c1c1c", outline="#ffffff" if ok else "#ff3030", width=1)
-        for i in range(4):  # lines joining opposite edge midpoints: a quick check of the perspective
+        photo = warped_image(scr, ok) if st["show_img"] else None
+        if photo:
+            cv.create_image(0, 0, image=photo, anchor="nw")
+        cv.create_polygon(*[c for p in scr for c in p], fill="" if photo else "#1c1c1c",
+                          outline="#ffffff" if ok else "#ff3030", width=1)
+        for i in range(4 if not photo else 0):  # lines joining opposite edge midpoints: a quick check of the perspective
             p, q = scr[i], scr[(i + 1) % 4]
             r, t = scr[(i + 2) % 4], scr[(i + 3) % 4]
             if i < 2:
@@ -322,6 +342,7 @@ def calibrate_corners(parent, corners):
                 "Drag this window onto the projector, then press F for full screen.",
                 "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
                 "Arrow keys nudge the yellow handle 1 px (Shift: 10 px, Alt: 1/4 px). Tab or 1-4 picks a handle.",
+                *(["Space = photo on/off: line it up with what is already painted."] if image is not None else []),
                 "Enter = save    Esc = cancel    H = hide this text",
                 f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}" + ("" if ok else "    (corners are crossed or out of order)"),
             ]
@@ -366,6 +387,8 @@ def calibrate_corners(parent, corners):
             win.attributes("-fullscreen", st["full"])
         elif k.lower() == "h":
             st["help"] = not st["help"]
+        elif k == "space" and image is not None:
+            st["show_img"] = not st["show_img"]
         elif k in ("Return", "KP_Enter"):
             if not quad_is_valid(pts):
                 messagebox.showerror("Corners", "The corners are crossed or out of order.\n\n"
@@ -554,7 +577,9 @@ def make_button(parent, text, command, scale=1.0, primary=False):
                      activeforeground=fg, relief="raised", bd=1, highlightthickness=0,
                      padx=int(10 * scale), pady=int(3 * scale), cursor="hand2")
 
-def open_editor_dialog(root, src_img, out_dir=None):
+MAX_FRAMINGS = 30  # photos whose framing is remembered
+
+def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     dialog = tk.Toplevel(root)
     S = ui_scale(dialog)
     PREV = int(420 * S)  # preview box size in screen pixels
@@ -579,6 +604,17 @@ def open_editor_dialog(root, src_img, out_dir=None):
     zoom_var = tk.DoubleVar(value=1.0)
     thirds_var = tk.BooleanVar(value=True)
     cfg = load_config()
+    # Same photo again (e.g. re-aligning after the projector was bumped): restore its size and framing,
+    # so the live photo in the corner window matches what is already painted.
+    saved = (cfg.get("framings") or {}).get(photo_key) if photo_key else None
+    if isinstance(saved, dict):
+        try:
+            for var, k in ((width_var, "width"), (height_var, "height"), (preset_var, "preset"), (orient_var, "orient")):
+                var.set(str(saved[k]))
+            for var, k in ((pan_x_var, "pan_x"), (pan_y_var, "pan_y"), (zoom_var, "zoom")):
+                var.set(float(saved[k]))
+        except (KeyError, TypeError, ValueError):
+            pass
     # Last used mode; new setups start in Corners (best with a laptop on HDMI). Old configs: exact -> ruler.
     mode_var = tk.StringVar(value=cfg.get("mode") or ("ruler" if cfg.get("exact") else "corners"))
     corners_ref = {"pts": cfg.get("corners"), "dims": cfg.get("corners_dims")}
@@ -691,7 +727,10 @@ def open_editor_dialog(root, src_img, out_dir=None):
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
-        pts = calibrate_corners(dialog, start)
+        rw, rh = dims  # the photo as framed in this dialog, at the canvas aspect, for the live overlay
+        tw, th = (1200, max(1, round(1200 * rh / rw))) if rw >= rh else (max(1, round(1200 * rw / rh)), 1200)
+        framed = crop_with_shift(preview_src, tw, th, pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+        pts = calibrate_corners(dialog, start, framed)
         dialog.grab_set()  # the corner window took the grab
         if pts:
             corners_ref.update(pts=pts, dims=list(dims))
@@ -839,6 +878,12 @@ def open_editor_dialog(root, src_img, out_dir=None):
                 return
             corners = corners_ref["pts"]
         new_cfg = dict(load_config(), mode=mode_var.get())
+        if photo_key:
+            framings = {k: v for k, v in (new_cfg.get("framings") or {}).items() if k != photo_key}
+            framings[photo_key] = {"width": width_var.get(), "height": height_var.get(), "preset": preset_var.get(),
+                                   "orient": orient_var.get(), "pan_x": pan_x_var.get(), "pan_y": pan_y_var.get(),
+                                   "zoom": zoom_var.get()}
+            new_cfg["framings"] = dict(list(framings.items())[-MAX_FRAMINGS:])  # newest last
         new_cfg.pop("exact", None)
         if ppi:
             new_cfg["bar_in"] = CAL_BAR_PX / ppi
@@ -911,7 +956,7 @@ def main():
         messagebox.showerror("Cannot open image", f"Could not open {os.path.basename(img_path)}:\n\n{e}")
         return
     out_dir = os.path.dirname(img_path)
-    settings = open_editor_dialog(root, src, out_dir)
+    settings = open_editor_dialog(root, src, out_dir, os.path.normcase(os.path.abspath(img_path)))
     if not settings:
         return
 
