@@ -5,6 +5,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from fractions import Fraction
 import tkinter as tk
 import tkinter.font as tkfont
@@ -484,6 +486,421 @@ def show_on_projector(parent, images, start="paint"):
     win.focus_force()
     parent.wait_window(win)
 
+class _CameraReader:
+    """Reads frames on a background thread, so the window never waits for the camera."""
+
+    def __init__(self, cv2, index):
+        api = cv2.CAP_DSHOW if IS_WINDOWS else cv2.CAP_V4L2 if sys.platform.startswith("linux") else cv2.CAP_ANY
+        cap = cv2.VideoCapture(index, api)
+        if not cap.isOpened():
+            cap.release()
+            raise OSError(f"camera {index} not found")
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # HD at full frame rate over USB
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+        frame = None
+        for _ in range(20):  # some cameras need a moment before the first frame
+            ok, frame = cap.read()
+            if ok:
+                break
+            time.sleep(0.1)
+        else:
+            cap.release()
+            raise OSError(f"camera {index} gives no picture")
+        self.cap, self.frame, self.count, self.running = cap, frame, 1, True
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while self.running:
+            ok, frame = self.cap.read()
+            if ok:
+                self.frame, self.count = frame, self.count + 1
+            else:
+                time.sleep(0.05)
+
+    def close(self):
+        self.running = False
+        self.thread.join(timeout=1.0)
+        self.cap.release()
+
+MAX_CAMERAS = 6  # camera numbers probed where the system can't list them (Windows, macOS)
+
+def list_cameras(cv2):
+    """[(opencv index, name)] of the cameras to offer, names made unique.
+
+    Linux lists each camera's capture device with its name (skipping the extra metadata devices);
+    elsewhere the numbers that open are offered as "Camera 1", "Camera 2", ...
+    """
+    cams = []
+    sysfs = "/sys/class/video4linux"
+    if sys.platform.startswith("linux") and os.path.isdir(sysfs):
+        for d in os.listdir(sysfs):
+            m = re.fullmatch(r"video(\d+)", d)
+            try:
+                with open(os.path.join(sysfs, d, "index")) as f:
+                    first_node = int(f.read()) == 0
+                with open(os.path.join(sysfs, d, "name")) as f:
+                    name = f.read().strip()
+            except (OSError, ValueError):
+                continue
+            # Names are cut at 31 characters, often as "<product>: <product again>": keep the readable part
+            head, sep, tail = name.partition(":")
+            if sep and (not tail.strip() or head.startswith(tail.strip())):
+                name = head
+            if m and first_node:
+                cams.append((int(m.group(1)), name.strip() or d))
+        cams.sort()
+    else:
+        api = cv2.CAP_DSHOW if IS_WINDOWS else cv2.CAP_ANY
+        for i in range(MAX_CAMERAS):
+            cap = cv2.VideoCapture(i, api)
+            if cap.isOpened():
+                cams.append((i, f"Camera {i + 1}"))
+            cap.release()
+    seen = {}
+    for k, (i, name) in enumerate(cams):
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            cams[k] = (i, f"{name} ({seen[name]})")
+    return cams
+
+def trace_with_camera(parent, image):
+    """Projector-free tracing: live camera view of the canvas with the photo laid over it.
+
+    The camera (a webcam or a phone used as a webcam) looks down at the canvas. Handles 1-4 go on the canvas
+    corners as the camera sees them; the photo is warped onto them and blended in, so the screen shows the
+    pencil and hand on top of the photo. image: the framed photo (canvas aspect).
+    """
+    os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")  # no warnings for every camera number tried
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        fix = ("Run:  py -m pip install opencv-python-headless" if IS_WINDOWS
+               else "Run:  sudo apt install python3-opencv")
+        messagebox.showerror("Trace with camera", "Camera tracing needs OpenCV, which is not installed.\n\n" + fix,
+                             parent=parent)
+        return
+    if not _base_font_sizes:
+        apply_text_size(parent, saved_text_size())
+    saved = load_config().get("trace") or {}
+    per_cam = saved.get("cams") if isinstance(saved.get("cams"), dict) else {}
+    parent.configure(cursor="watch")
+    parent.update_idletasks()
+    cams = list_cameras(cv2)
+    names = [n for _i, n in cams]
+
+    def open_camera(start):
+        """Open cams[start], or the next one that works. Returns (reader, position) or (None, None)."""
+        for k in range(len(cams)):
+            pos = (start + k) % len(cams)
+            try:
+                return _CameraReader(cv2, cams[pos][0]), pos
+            except OSError:
+                continue
+        return None, None
+
+    reader, cam = open_camera(names.index(saved["camera"]) if saved.get("camera") in names else 0)
+    parent.configure(cursor="")
+    if reader is None:
+        messagebox.showerror("Trace with camera", "No camera found.\n\nPlug in a webcam, or connect a phone by USB "
+                             "and choose its webcam mode (Android: USB options > Webcam).", parent=parent)
+        return
+
+    photo = np.asarray(image.convert("RGB"))
+
+    def camera_setup(pos):
+        """This camera's saved corners, frame size and view turn: (pts or None, fsize or None, rotate)."""
+        c = per_cam.get(names[pos])
+        if not isinstance(c, dict):
+            return None, None, False
+        try:
+            p = [[float(x), float(y)] for x, y in c["corners"]]
+            fs = tuple(int(v) for v in c["frame_size"])
+            if len(p) == 4 and len(fs) == 2:
+                return p, fs, bool(c.get("rotate"))
+        except (KeyError, TypeError, ValueError):
+            pass
+        return None, None, bool(c.get("rotate"))
+
+    pts, fsize, rotate = camera_setup(cam)
+    st = {"cam": cam, "rotate": rotate, "show": True, "edit": pts is None, "help": True,
+          "sel": 0, "drag": False, "full": False, "fsize": fsize, "shown": -1, "dirty": True, "warp_key": None,
+          "warped": None, "mask": None, "tk_img": None, "img_item": None, "view": (1.0, 0.0, 0.0), "alive": True}
+    opacity = tk.DoubleVar(value=min(max(float(saved.get("opacity", 0.5)), 0.0), 1.0))
+
+    win = tk.Toplevel(parent)
+    win.title("Trace with camera")
+    win.configure(bg="black")
+    S = ui_scale(win)
+    win.geometry(f"{int(1100 * S)}x{int(700 * S)}")
+    cv = tk.Canvas(win, bg="black", highlightthickness=0, cursor="crosshair")
+    bar = ttk.Frame(win, padding=6)
+    bar.pack(side="bottom", fill="x")
+    cv.pack(fill="both", expand=True)
+
+    def default_corners(fw, fh):
+        """A rectangle with the photo's shape, filling 70% of the camera view."""
+        ih, iw = photo.shape[:2]
+        s = 0.7 * min(fw / iw, fh / ih)
+        x0, y0 = (fw - iw * s) / 2, (fh - ih * s) / 2
+        return [[x0, y0], [x0 + iw * s, y0], [x0 + iw * s, y0 + ih * s], [x0, y0 + ih * s]]
+
+    def to_screen(p):
+        s, ox, oy = st["view"]
+        return ox + p[0] * s, oy + p[1] * s
+
+    def to_frame(x, y):
+        s, ox, oy = st["view"]
+        fw, fh = st["fsize"]
+        return [min(max((x - ox) / s, 0.0), fw - 1.0), min(max((y - oy) / s, 0.0), fh - 1.0)]
+
+    def compose(frame):
+        f = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        if st["rotate"]:
+            f = cv2.rotate(f, cv2.ROTATE_180)
+        fh, fw = f.shape[:2]
+        nonlocal pts
+        if st["fsize"] != (fw, fh):  # new camera or resolution: keep the corners in the same place
+            if pts is None or st["fsize"] is None:
+                pts = default_corners(fw, fh)
+            else:
+                ow, oh = st["fsize"]
+                pts = [[x * fw / ow, y * fh / oh] for x, y in pts]
+            st["fsize"] = (fw, fh)
+        a = opacity.get()
+        if st["show"] and a > 0 and quad_is_valid(pts):
+            key = (tuple(map(tuple, pts)), fw, fh)
+            if key != st["warp_key"]:  # the photo only needs warping again when a corner moves
+                ih, iw = photo.shape[:2]
+                m = cv2.getPerspectiveTransform(np.float32([[0, 0], [iw, 0], [iw, ih], [0, ih]]), np.float32(pts))
+                st["warped"] = cv2.warpPerspective(photo, m, (fw, fh), flags=cv2.INTER_LINEAR,
+                                                   borderMode=cv2.BORDER_REPLICATE)  # no dark seam at the edge
+                st["mask"] = cv2.warpPerspective(np.full((ih, iw), 255, np.uint8), m, (fw, fh),
+                                                 flags=cv2.INTER_NEAREST)[..., None] > 0
+                st["warp_key"] = key
+            np.copyto(f, cv2.addWeighted(f, 1.0 - a, st["warped"], a, 0.0), where=st["mask"])
+        return f
+
+    def draw_overlay():
+        cv.delete("ov")
+        scr = [to_screen(p) for p in pts]
+        if st["edit"]:
+            ok = quad_is_valid(pts)
+            cv.create_polygon(*[c for p in scr for c in p], fill="", outline="#ffffff" if ok else "#ff3030", tags="ov")
+            cx, cy = sum(p[0] for p in scr) / 4, sum(p[1] for p in scr) / 4
+            for i, (x, y) in enumerate(scr):
+                col = "#ffd000" if i == st["sel"] else "#ffffff"
+                cv.create_oval(x - 12, y - 12, x + 12, y + 12, outline=col, width=2, tags="ov")
+                cv.create_line(x - 24, y, x + 25, y, fill=col, tags="ov")
+                cv.create_line(x, y - 24, x, y + 25, fill=col, tags="ov")
+                dx, dy = x - cx, y - cy
+                n = (dx * dx + dy * dy) ** 0.5 or 1.0
+                cv.create_text(x + 44 * dx / n, y + 44 * dy / n, text=str(i + 1), fill=col, font="HandleFont", tags="ov")
+        if st["help"]:
+            if st["edit"]:
+                text = ("Point the camera at the canvas. Drag handles 1-4 onto the canvas corners "
+                        "(1 = top-left, clockwise). Arrows nudge the yellow one (Shift: 10x), Tab or 1-4 picks one.\n"
+                        "Canvas upside down? R turns the view.    C = done    H = hide this text")
+            else:
+                text = ("Space = photo on/off    +/- or mouse wheel = see-through    C = corners    R = turn view    "
+                        "N = next camera    F = full screen    H = hide this text    Esc = close")
+            t = cv.create_text(cv.winfo_width() // 2, 12, text=text, fill="#ffffff", font="OverlayFont",
+                               anchor="n", justify="center", width=max(200, cv.winfo_width() - 40), tags="ov")
+            box = cv.bbox(t)
+            r = cv.create_rectangle(box[0] - 8, box[1] - 4, box[2] + 8, box[3] + 4, fill="#000000",
+                                    stipple="gray50" if not IS_WINDOWS else "", outline="", tags="ov")
+            cv.tag_lower(r, t)
+
+    def render():
+        f = compose(reader.frame)
+        fh, fw = f.shape[:2]
+        w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
+        s = min(w / fw, h / fh)
+        dw, dh = max(1, round(fw * s)), max(1, round(fh * s))
+        st["view"] = (s, (w - dw) / 2, (h - dh) / 2)
+        if (dw, dh) != (fw, fh):
+            f = cv2.resize(f, (dw, dh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        img = Image.fromarray(f)
+        if st["tk_img"] is not None and (st["tk_img"].width(), st["tk_img"].height()) == (dw, dh):
+            st["tk_img"].paste(img)
+        else:
+            st["tk_img"] = ImageTk.PhotoImage(img)
+            cv.delete("img")
+            cv.create_image(w // 2, h // 2, image=st["tk_img"], tags="img")
+            cv.tag_lower("img")
+        cv.coords("img", w // 2, h // 2)
+        draw_overlay()
+
+    def tick():
+        if not st["alive"]:
+            return
+        if reader.count != st["shown"] or st["dirty"]:
+            st["shown"], st["dirty"] = reader.count, False
+            render()
+        win.after(15, tick)
+
+    def refresh(_e=None):
+        st["dirty"] = True
+
+    def remember_camera():
+        per_cam[names[st["cam"]]] = {
+            "rotate": st["rotate"], "frame_size": list(st["fsize"]) if st["fsize"] else None,
+            "corners": [[round(x, 1), round(y, 1)] for x, y in pts] if pts and quad_is_valid(pts) else None}
+
+    def switch_camera(pos=None):
+        """Go to cams[pos], or the next camera if pos is None."""
+        nonlocal reader, pts
+        if pos is None:
+            pos = (st["cam"] + 1) % len(cams)
+        if pos == st["cam"] and pos is not None and reader.running:
+            return
+        remember_camera()
+        reader.close()
+        win.configure(cursor="watch")
+        win.update_idletasks()
+        new, got = open_camera(pos)
+        win.configure(cursor="")
+        if new is None:
+            messagebox.showerror("Trace with camera", "No camera is working any more.", parent=win)
+            reader.running = False
+            close()
+            return
+        if got != pos:
+            messagebox.showwarning("Trace with camera", f"{names[pos]} gives no picture; showing {names[got]}.",
+                                   parent=win)
+        reader, st["cam"], st["shown"] = new, got, -1
+        pts, st["fsize"], st["rotate"] = camera_setup(got)
+        st["edit"] = pts is None
+        camera_var.set(names[got])
+        win.focus_force()
+
+    def turn_view():
+        """Rotate 180 degrees. The handles follow the canvas, and handle 1 is top-left on the screen again."""
+        st["rotate"] = not st["rotate"]
+        if st["fsize"]:
+            fw, fh = st["fsize"]
+            pts[:] = [[fw - 1 - pts[(i + 2) % 4][0], fh - 1 - pts[(i + 2) % 4][1]] for i in range(4)]
+
+    def set_opacity(v):
+        opacity.set(round(min(max(v, 0.0), 1.0), 2))
+        st["dirty"] = True
+
+    def toggle(name):
+        if name == "edit" and st["edit"] and not quad_is_valid(pts):
+            messagebox.showerror("Corners", "The corners are crossed or out of order.\n\n"
+                                 "1 = top-left, 2 = top-right, 3 = bottom-right, 4 = bottom-left.", parent=win)
+            return
+        st[name] = not st[name]
+        if name == "full":
+            win.attributes("-fullscreen", st["full"])
+        st["dirty"] = True
+
+    def close():
+        if not st["alive"]:
+            return
+        st["alive"] = False
+        if reader.running:
+            reader.close()
+        remember_camera()
+        save_config(dict(load_config(), trace={"camera": names[st["cam"]], "opacity": round(opacity.get(), 2), "cams": per_cam}))
+        win.destroy()
+
+    def nearest(x, y):
+        d = [((sx - x) ** 2 + (sy - y) ** 2) for sx, sy in (to_screen(p) for p in pts)]
+        i = min(range(4), key=d.__getitem__)
+        return i, d[i] ** 0.5
+
+    def on_press(e):
+        if st["edit"] and pts:
+            i, dist = nearest(e.x, e.y)
+            st["sel"], st["drag"] = i, dist < 80
+            st["dirty"] = True
+
+    def on_motion(e):
+        if st["drag"]:
+            pts[st["sel"]] = to_frame(e.x, e.y)
+            st["dirty"] = True
+
+    def on_release(_e):
+        st["drag"] = False
+
+    def on_wheel(e):
+        up = e.num == 4 or getattr(e, "delta", 0) > 0
+        set_opacity(opacity.get() + (0.05 if up else -0.05))
+
+    def on_key(e):
+        k = e.keysym
+        moves = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}
+        if k in moves and st["edit"] and pts:
+            step = 10 if e.state & 0x1 else 1
+            fw, fh = st["fsize"]
+            p = pts[st["sel"]]
+            pts[st["sel"]] = [min(max(p[0] + moves[k][0] * step, 0.0), fw - 1.0),
+                              min(max(p[1] + moves[k][1] * step, 0.0), fh - 1.0)]
+        elif k in ("Up", "Down"):
+            set_opacity(opacity.get() + (0.1 if k == "Up" else -0.1))
+        elif k in ("plus", "equal", "KP_Add", "minus", "KP_Subtract"):
+            set_opacity(opacity.get() + (-0.1 if k in ("minus", "KP_Subtract") else 0.1))
+        elif k in ("Tab", "ISO_Left_Tab") and st["edit"]:
+            st["sel"] = (st["sel"] + (-1 if k == "ISO_Left_Tab" or e.state & 0x1 else 1)) % 4
+        elif k in ("1", "2", "3", "4") and st["edit"]:
+            st["sel"] = int(k) - 1
+        elif k == "space":
+            toggle("show")
+        elif k.lower() == "c" or (k in ("Return", "KP_Enter") and st["edit"]):
+            toggle("edit")
+        elif k.lower() == "r":
+            turn_view()
+        elif k.lower() == "n":
+            switch_camera()
+        elif k.lower() == "h":
+            toggle("help")
+        elif k.lower() == "f" or k == "F11":
+            toggle("full")
+        elif k == "Escape":
+            if st["full"]:
+                toggle("full")
+            else:
+                close()
+        else:
+            return None
+        st["dirty"] = True
+        return "break"
+
+    camera_var = tk.StringVar(value=names[cam])
+    ttk.Label(bar, text="Camera:").pack(side="left", padx=(4, 6))
+    cam_box = ttk.Combobox(bar, textvariable=camera_var, values=names, state="readonly",
+                           width=max(12, min(32, max(len(n) for n in names))))
+    cam_box.pack(side="left", padx=(0, 12))
+    cam_box.bind("<<ComboboxSelected>>", lambda _e: switch_camera(names.index(camera_var.get())))
+    ttk.Label(bar, text="See-through:").pack(side="left", padx=(4, 6))
+    ttk.Scale(bar, from_=0.0, to=1.0, variable=opacity, length=int(200 * S),
+              command=lambda _v: refresh()).pack(side="left", padx=(0, 12))
+    for text, cmd in (("Photo on/off (Space)", lambda: toggle("show")), ("Corners (C)", lambda: toggle("edit")),
+                      ("Turn view (R)", lambda: (turn_view(), refresh())),
+                      ("Full screen (F)", lambda: toggle("full"))):
+        b = make_button(bar, text, cmd, S)
+        b.configure(takefocus=0)
+        b.pack(side="left", padx=3)
+    make_button(bar, "Close", close, S).pack(side="right", padx=3)
+
+    cv.bind("<Configure>", refresh)
+    cv.bind("<ButtonPress-1>", on_press)
+    cv.bind("<B1-Motion>", on_motion)
+    cv.bind("<ButtonRelease-1>", on_release)
+    cv.bind("<MouseWheel>", on_wheel)
+    cv.bind("<Button-4>", on_wheel)
+    cv.bind("<Button-5>", on_wheel)
+    win.bind("<KeyPress>", on_key)
+    win.protocol("WM_DELETE_WINDOW", close)
+    win.wait_visibility()
+    win.grab_set()
+    win.focus_force()
+    tick()
+    parent.wait_window(win)
+
 _OUTPUT_NAME = re.compile(r"^0[12]_(align|paint)_(.+)$")
 
 def load_projector_pair(path):
@@ -721,16 +1138,38 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             parent=dialog,
         )
 
+    def framed_photo(dims):
+        """The photo as framed in this dialog, at the canvas aspect (1200 px on the long side)."""
+        rw, rh = dims
+        tw, th = (1200, max(1, round(1200 * rh / rw))) if rw >= rh else (max(1, round(1200 * rw / rh)), 1200)
+        return crop_with_shift(preview_src, tw, th, pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+
+    def save_framing(cfg):
+        """Remember this photo's size and framing (returns the updated config)."""
+        if photo_key:
+            framings = {k: v for k, v in (cfg.get("framings") or {}).items() if k != photo_key}
+            framings[photo_key] = {"width": width_var.get(), "height": height_var.get(), "preset": preset_var.get(),
+                                   "orient": orient_var.get(), "pan_x": pan_x_var.get(), "pan_y": pan_y_var.get(),
+                                   "zoom": zoom_var.get()}
+            cfg["framings"] = dict(list(framings.items())[-MAX_FRAMINGS:])  # newest last
+        return cfg
+
+    def trace():
+        dims = parse_dims()
+        if not dims:
+            messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
+            return
+        save_config(save_framing(load_config()))
+        trace_with_camera(dialog, framed_photo(dims))
+        dialog.grab_set()  # the camera window took the grab
+
     def set_corners():
         dims = parse_dims()
         if not dims:
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
-        rw, rh = dims  # the photo as framed in this dialog, at the canvas aspect, for the live overlay
-        tw, th = (1200, max(1, round(1200 * rh / rw))) if rw >= rh else (max(1, round(1200 * rw / rh)), 1200)
-        framed = crop_with_shift(preview_src, tw, th, pan_x_var.get(), pan_y_var.get(), zoom_var.get())
-        pts = calibrate_corners(dialog, start, framed)
+        pts = calibrate_corners(dialog, start, framed_photo(dims))
         dialog.grab_set()  # the corner window took the grab
         if pts:
             corners_ref.update(pts=pts, dims=list(dims))
@@ -877,13 +1316,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
                 messagebox.showerror("Corners", problem, parent=dialog)
                 return
             corners = corners_ref["pts"]
-        new_cfg = dict(load_config(), mode=mode_var.get())
-        if photo_key:
-            framings = {k: v for k, v in (new_cfg.get("framings") or {}).items() if k != photo_key}
-            framings[photo_key] = {"width": width_var.get(), "height": height_var.get(), "preset": preset_var.get(),
-                                   "orient": orient_var.get(), "pan_x": pan_x_var.get(), "pan_y": pan_y_var.get(),
-                                   "zoom": zoom_var.get()}
-            new_cfg["framings"] = dict(list(framings.items())[-MAX_FRAMINGS:])  # newest last
+        new_cfg = save_framing(dict(load_config(), mode=mode_var.get()))
         new_cfg.pop("exact", None)
         if ppi:
             new_cfg["bar_in"] = CAL_BAR_PX / ppi
@@ -921,6 +1354,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
 
     btn_row = ttk.Frame(main_frame)
     btn_row.grid(row=1, column=1, sticky="e", pady=(14, 0))
+    make_button(btn_row, "Trace with Camera...", trace, S).pack(side="left", padx=8)
     make_button(btn_row, "Create Projector Files", on_ok, S, primary=True).pack(side="left", padx=8)
     make_button(btn_row, "Cancel", dialog.destroy, S).pack(side="left", padx=8)
 

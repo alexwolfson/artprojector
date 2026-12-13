@@ -76,6 +76,32 @@ they are easier to match precisely than rounded canvas corners.
 Keep the tilt moderate (under ~20°): the warp fixes the shape, but focus can't
 be sharp at both the near and far edges of a steeply tilted canvas.
 
+## Trace with camera (no projector)
+
+Instead of projecting, a camera looks down at the canvas and the screen shows
+the photo laid over the live picture, so you see your pencil and hand on top of
+the photo. Any webcam works, or a phone used as a webcam (Android 14+: plug in
+by USB, then USB options > **Webcam**).
+
+1. Fix the camera above the canvas (a tripod or a phone holder), so the whole
+   canvas is in view. Straight overhead is best; a moderate angle is fine.
+2. In the dialog, set the canvas size and framing, then click
+   **Trace with Camera...**.
+3. Drag handles 1-4 onto the canvas corners as the camera sees them (1 = top-left,
+   clockwise); arrows nudge. If the canvas looks upside down, press **R** first.
+   Press **C** when done.
+4. Trace. **Space** turns the photo on and off, **+/-**, the mouse wheel or the
+   slider set how see-through it is, **C** adjusts the corners again,
+   **F** is full screen, **Esc** closes.
+
+Pick the camera in the **Camera** list at the bottom (or press **N** for the
+next one). Each camera keeps its own corners and view turn, and the last camera
+and see-through setting are remembered. If the camera or the canvas moves,
+press **C** and put the corners back.
+
+Needs OpenCV: on Linux `sudo apt install python3-opencv`; on Windows
+`py -m pip install opencv-python-headless`. The rest of the app works without it.
+
 ## Setup
 
 ```bash
