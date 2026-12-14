@@ -899,8 +899,7 @@ def trace_with_camera(parent, image):
     cam_box.pack(side="left", padx=(0, 12))
     cam_box.bind("<<ComboboxSelected>>", lambda _e: switch_camera(names.index(camera_var.get())))
     ttk.Label(bar, text="See-through:").pack(side="left", padx=(4, 6))
-    ttk.Scale(bar, from_=0.0, to=1.0, variable=opacity, length=int(200 * S),
-              command=lambda _v: refresh()).pack(side="left", padx=(0, 12))
+    make_slider(bar, 0.0, 1.0, opacity, int(200 * S), lambda _v: refresh()).pack(side="left", padx=(0, 12))
     for text, cmd in (("Photo on/off (Space)", lambda: toggle("show")), ("Corners (C)", lambda: toggle("edit")),
                       ("Turn view (R)", lambda: (turn_view(), refresh())),
                       ("Full screen (F)", lambda: toggle("full"))):
@@ -1004,6 +1003,39 @@ def apply_text_size(root, factor):
     # Linux message boxes are drawn by Tk and wrap at a fixed 3 inches: tall and narrow with larger text.
     # Wrap at ~60 characters instead (Windows uses native boxes and ignores this).
     root.option_add("*Dialog.msg.wrapLength", tkfont.nametofont("TkDefaultFont").measure("0") * 60, "userDefault")
+    style_sliders(root, factor)
+
+SLIDER_STYLE = "Big.Horizontal.TScale"
+
+def style_sliders(root, factor):
+    """Sliders with a large handle that is easy to grab, growing with the text size.
+
+    Built from the "clam" theme's parts so the size can be set everywhere (Windows' own slider is fixed).
+    """
+    style = ttk.Style(root)
+    if "Big.Scale.slider" not in style.element_names():
+        style.element_create("Big.Scale.trough", "from", "clam")
+        style.element_create("Big.Scale.slider", "from", "clam")
+        style.layout(SLIDER_STYLE, [("Big.Scale.trough", {"sticky": "nswe", "children": [
+            ("Big.Scale.slider", {"side": "left", "sticky": ""})]})])
+    size = round(18 * ui_scale(root) * factor)
+    style.configure(SLIDER_STYLE, arrowsize=size, sliderlength=round(size * 1.4), troughcolor="#d4d4d4",
+                    background="#2f6fd6", lightcolor="#5b8fe8", darkcolor="#1f4fa8", bordercolor="#7a7a7a")
+    style.map(SLIDER_STYLE, background=[("active", "#4a84e4")])
+
+def make_slider(parent, from_, to, variable, length, command=None):
+    """A slider that jumps to where it is clicked (not one step towards it) and follows the drag."""
+    sc = ttk.Scale(parent, from_=from_, to=to, variable=variable, length=length, orient="horizontal",
+                   style=SLIDER_STYLE, command=command)
+
+    def follow(e):
+        if str(sc.cget("state")) != "disabled":
+            sc.set(sc.get(e.x, e.y))  # sets the variable and calls command
+        return "break"
+
+    sc.bind("<ButtonPress-1>", follow)
+    sc.bind("<B1-Motion>", follow)
+    return sc
 
 def ui_scale(widget):
     """Screen scale vs a standard 96 DPI display: 1 on Linux and at Windows 100%, 2 at Windows 200%.
@@ -1101,15 +1133,15 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     )
 
     ttk.Label(left_panel, text="Shift Left / Right:").grid(row=6, column=0, columnspan=4, sticky="w")
-    scales.append(ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_x_var, length=T(230), command=lambda _v: update_preview()))
+    scales.append(make_slider(left_panel, -1.0, 1.0, pan_x_var, T(230), lambda _v: update_preview()))
     scales[-1].grid(row=7, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
     ttk.Label(left_panel, text="Shift Up / Down:").grid(row=8, column=0, columnspan=4, sticky="w")
-    scales.append(ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=T(230), command=lambda _v: update_preview()))
+    scales.append(make_slider(left_panel, -1.0, 1.0, pan_y_var, T(230), lambda _v: update_preview()))
     scales[-1].grid(row=9, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
     ttk.Label(left_panel, text="Zoom Out / In:").grid(row=10, column=0, columnspan=4, sticky="w")
-    scales.append(ttk.Scale(left_panel, from_=ZOOM_MIN, to=ZOOM_MAX, variable=zoom_var, length=T(230), command=lambda _v: update_preview()))
+    scales.append(make_slider(left_panel, ZOOM_MIN, ZOOM_MAX, zoom_var, T(230), lambda _v: update_preview()))
     scales[-1].grid(row=11, column=0, columnspan=4, sticky="w", pady=(0, 8))
     def reset_framing():
         pan_x_var.set(0.0)
