@@ -58,7 +58,10 @@ land as a rectangle exactly on the canvas. It replaces the ruler calibration.
    nudge 1 px, Shift+arrows 10 px, Alt+arrows 1/4 px (the edge softens slightly
    rather than jumping), Tab or 1-4 picks a handle, H hides the help.
    The photo is shown warped onto the handles as you move them; **Space** hides
-   or shows it. **Enter** saves, **Esc** cancels.
+   or shows it. To adjust the framing right on the canvas, drag the photo
+   (away from the handles) to move it, and use the mouse wheel or **+/-** to
+   zoom it; the dialog's sliders follow. **Enter** saves, **Esc** cancels (and
+   puts the framing back too).
 5. **Create Projector Files** writes the warped `01_align` and `02_paint` images.
 
 **Check once:** play `01_align` from the USB drive (not HDMI) and confirm the

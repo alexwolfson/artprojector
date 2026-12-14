@@ -71,6 +71,13 @@ def fit_zoom(src_size, target_w, target_h):
     r = target_w / target_h
     return max(ZOOM_MIN, min(sw / r / sh, sh * r / sw))
 
+def crop_size(src_size, target_w, target_h, zoom=1.0):
+    """(cw, ch): the part of the photo, in photo pixels, that covers the canvas at this zoom."""
+    sw, sh = src_size
+    r = target_w / target_h
+    base_cw, base_ch = (sh * r, sh) if sw / sh > r else (sw, sw / r)
+    return base_cw / zoom, base_ch / zoom
+
 def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0):
     """The photo framed for a target_w x target_h canvas.
 
@@ -271,18 +278,48 @@ def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=
 
 CORNER_NAMES = ("Top-left", "Top-right", "Bottom-right", "Bottom-left")
 
+def main_display(widget):
+    """(x, y, width, height) of the main display, where the dialogs belong (not the projector).
+
+    Windows reports the main display as "the screen". On Linux with two displays the screen is the whole
+    extended desktop, so ask xrandr for the primary display (else the one under the mouse).
+    """
+    whole = (0, 0, widget.winfo_screenwidth(), widget.winfo_screenheight())
+    if IS_WINDOWS or not shutil.which("xrandr"):
+        return whole
+    try:
+        out = subprocess.run(["xrandr", "--listmonitors"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.SubprocessError):
+        return whole
+    mons = []  # lines like " 0: +*eDP-1 2880/290x1920/190+400+2160  eDP-1"
+    for m in re.finditer(r"^\s*\d+:\s+\+?(\*?)\S+\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)", out, re.M):
+        primary, w, h, x, y = m.groups()
+        mons.append((bool(primary), (int(x), int(y), int(w), int(h))))
+    if len(mons) < 2:
+        return whole
+    for primary, geo in mons:
+        if primary:
+            return geo
+    px, py = widget.winfo_pointerxy()
+    for _p, (x, y, w, h) in mons:
+        if x <= px < x + w and y <= py < y + h:
+            return (x, y, w, h)
+    return mons[0][1]
+
 def projector_window_size(win):
     """Windowed size (16:9) before pressing F: 960x540 at 96 DPI, scaled up on high-DPI screens."""
-    w = min(int(960 * ui_scale(win)), int(win.winfo_screenwidth() * 0.8))
+    w = min(int(960 * ui_scale(win)), int(main_display(win)[2] * 0.8))
     return f"{w}x{w * 9 // 16}"
 
-def calibrate_corners(parent, corners, image=None):
+def calibrate_corners(parent, corners, image=None, framing=None):
     """Window for dragging 4 handles onto the canvas corners, shown full screen on the projector.
 
     Works in projector pixels (1920x1080). On a 16:9 screen the frame fills the window; on any other
     screen (e.g. a monitor used for a dry run) it is shown 1:1, centred. Returns the 4 points or None.
     image: the framed photo (canvas aspect). It is warped live onto the corners, so they can also be lined
     up with what is already painted (after a bump); Space hides/shows it.
+    framing: optional {"move": f(dx, dy), "zoom": f(factor), "image": f() -> framed photo}, so the photo can be
+    moved (drag away from the handles; dx, dy as fractions of the canvas) and zoomed (wheel, +/-) on the canvas.
     """
     if not _base_font_sizes:  # normally done at startup by main()
         apply_text_size(parent, saved_text_size())
@@ -294,7 +331,7 @@ def calibrate_corners(parent, corners, image=None):
     cv.pack(fill="both", expand=True)
     pts = [list(map(float, p)) for p in corners]
     st = {"sel": 0, "drag": False, "help": True, "result": None, "full": False,
-          "show_img": image is not None, "img_key": None, "tk_img": None}
+          "show_img": image is not None, "img_key": None, "tk_img": None, "image": image, "move": None}
 
     def view():
         w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
@@ -314,13 +351,13 @@ def calibrate_corners(parent, corners, image=None):
     def warped_image(scr, ok):
         """The photo warped onto the handles, in window pixels (cached while nothing changes)."""
         w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
-        key = (tuple(map(tuple, pts)), w, h)
+        key = (tuple(map(tuple, pts)), w, h, id(st["image"]))
         if key != st["img_key"]:
             st["img_key"], st["tk_img"] = key, None
             if ok:
-                iw, ih = image.size
+                iw, ih = st["image"].size
                 coeffs = perspective_coeffs(scr, [(0, 0), (iw, 0), (iw, ih), (0, ih)])
-                st["tk_img"] = ImageTk.PhotoImage(image.transform(
+                st["tk_img"] = ImageTk.PhotoImage(st["image"].transform(
                     (w, h), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BILINEAR, fillcolor=(0, 0, 0)))
         return st["tk_img"]
 
@@ -358,6 +395,7 @@ def calibrate_corners(parent, corners, image=None):
                 "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
                 "Arrow keys nudge the yellow handle 1 px (Shift: 10 px, Alt: 1/4 px). Tab or 1-4 picks a handle.",
                 *(["Space = photo on/off: line it up with what is already painted."] if image is not None else []),
+                *(["Move the photo: drag away from the handles.  Zoom it: mouse wheel or +/-."] if framing else []),
                 "Enter = save    Esc = cancel    H = hide this text",
                 f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}" + ("" if ok else "    (corners are crossed or out of order)"),
             ]
@@ -369,19 +407,39 @@ def calibrate_corners(parent, corners, image=None):
         i = min(range(4), key=d.__getitem__)
         return i, d[i] ** 0.5
 
+    def new_framing():
+        st["image"] = framing["image"]()
+        st["show_img"] = True
+        redraw()
+
     def on_press(e):
         i, dist = nearest(e.x, e.y)
         st["sel"] = i
         st["drag"] = dist < 80
+        st["move"] = (e.x, e.y) if not st["drag"] and framing and quad_is_valid(pts) else None
         redraw()
 
     def on_motion(e):
         if st["drag"]:
             pts[st["sel"]] = [round(v * 4) / 4 for v in to_proj(e.x, e.y)]  # 1/4 px, like Alt+arrow
             redraw()
+        elif st["move"]:
+            scr = [to_screen(p) for p in pts]
+            cw = ((scr[1][0] - scr[0][0]) + (scr[2][0] - scr[3][0])) / 2  # canvas size on screen
+            ch = ((scr[3][1] - scr[0][1]) + (scr[2][1] - scr[1][1])) / 2
+            x, y = st["move"]
+            if cw > 1 and ch > 1 and (abs(e.x - x) >= 2 or abs(e.y - y) >= 2):
+                framing["move"]((e.x - x) / cw, (e.y - y) / ch)
+                st["move"] = (e.x, e.y)
+                new_framing()
 
     def on_release(_e):
-        st["drag"] = False
+        st["drag"], st["move"] = False, None
+
+    def on_wheel(e):
+        if framing:
+            framing["zoom"](1.05 if (e.num == 4 or getattr(e, "delta", 0) > 0) else 1 / 1.05)
+            new_framing()
 
     def on_key(e):
         k = e.keysym
@@ -404,6 +462,10 @@ def calibrate_corners(parent, corners, image=None):
             st["help"] = not st["help"]
         elif k == "space" and image is not None:
             st["show_img"] = not st["show_img"]
+        elif k in ("plus", "equal", "KP_Add", "minus", "KP_Subtract") and framing:
+            framing["zoom"](1 / 1.05 if k in ("minus", "KP_Subtract") else 1.05)
+            new_framing()
+            return "break"
         elif k in ("Return", "KP_Enter"):
             if not quad_is_valid(pts):
                 messagebox.showerror("Corners", "The corners are crossed or out of order.\n\n"
@@ -424,6 +486,8 @@ def calibrate_corners(parent, corners, image=None):
     cv.bind("<ButtonPress-1>", on_press)
     cv.bind("<B1-Motion>", on_motion)
     cv.bind("<ButtonRelease-1>", on_release)
+    for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        cv.bind(ev, on_wheel)
     win.bind("<KeyPress>", on_key)
     win.wait_visibility()
     win.grab_set()
@@ -1318,8 +1382,28 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
-        pts = calibrate_corners(dialog, start, framed_photo(dims))
+        before = (pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+        rw, rh = dims
+
+        def move(dx, dy):
+            """Move the photo with the mouse: dx, dy are fractions of the canvas width / height."""
+            cw, ch = crop_size(preview_src.size, rw, rh, zoom_var.get())
+            sw, sh = preview_src.size
+            for var, d, c, slack in ((pan_x_var, dx, cw, sw - cw), (pan_y_var, dy, ch, sh - ch)):
+                if abs(slack) > 1e-6:  # the crop moves the other way, by slack/2 per unit of pan
+                    var.set(min(max(var.get() - d * c / (slack / 2), -1.0), 1.0))
+            update_preview()
+
+        def zoom(factor):
+            zoom_var.set(min(max(zoom_var.get() * factor, ZOOM_MIN), ZOOM_MAX))
+            update_preview()
+
+        pts = calibrate_corners(dialog, start, framed_photo(dims),
+                                {"move": move, "zoom": zoom, "image": lambda: framed_photo(dims)})
         dialog.grab_set()  # the corner window took the grab
+        if not pts:  # cancelled: the framing goes back too
+            for var, v in zip((pan_x_var, pan_y_var, zoom_var), before):
+                var.set(v)
         if pts:
             corners_ref.update(pts=pts, dims=list(dims))
             mode_var.set("corners")
@@ -1534,8 +1618,9 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     match_fields_to_orientation()  # framings saved by older versions kept portrait order in landscape
     update_preview()
     dialog.update_idletasks()
-    x = (dialog.winfo_screenwidth() - dialog.winfo_width()) // 2
-    y = (dialog.winfo_screenheight() - dialog.winfo_height()) // 2
+    mx, my, mw, mh = main_display(dialog)  # centred on the laptop's screen, not across two displays
+    x = mx + max(0, (mw - dialog.winfo_width()) // 2)
+    y = my + max(0, (mh - dialog.winfo_height()) // 2)
     dialog.geometry(f"+{x}+{y}")
     dialog.wait_visibility()  # grab_set fails on some Linux WMs if the window isn't mapped yet
     dialog.grab_set()
