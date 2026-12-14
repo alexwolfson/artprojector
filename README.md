@@ -88,7 +88,10 @@ by USB, then USB options > **Webcam**).
 2. In the dialog, set the canvas size and framing, then click
    **Trace with Camera...**.
 3. Drag handles 1-4 onto the canvas corners as the camera sees them (1 = top-left,
-   clockwise); arrows nudge. If the canvas looks upside down, press **R** first.
+   clockwise); arrows nudge. If the canvas looks sideways or upside down, press
+   **R** first (it turns the view 90° each time). For a tall canvas, mount the
+   phone upright and turn the view: the canvas then fills the picture and shows
+   more detail.
    Press **C** when done.
 4. Trace. **Space** turns the photo on and off, **+/-**, the mouse wheel or the
    slider set how see-through it is, **C** adjusts the corners again,

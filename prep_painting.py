@@ -610,6 +610,10 @@ def trace_with_camera(parent, image):
 
     photo = np.asarray(image.convert("RGB"))
 
+    def quarter_turns(v):
+        """Saved view turn as quarter turns clockwise, 0-3 (older settings saved True for 180 degrees)."""
+        return 2 if v is True else v % 4 if isinstance(v, int) and not isinstance(v, bool) else 0
+
     def camera_setup(pos):
         """This camera's saved corners, frame size and view turn: (pts or None, fsize or None, rotate)."""
         c = per_cam.get(names[pos])
@@ -619,12 +623,12 @@ def trace_with_camera(parent, image):
             p = [[float(x), float(y)] for x, y in c["corners"]]
             fs = tuple(int(v) for v in c["frame_size"])
             if len(p) == 4 and len(fs) == 2:
-                return p, fs, bool(c.get("rotate"))
+                return p, fs, quarter_turns(c.get("rotate"))
         except (KeyError, TypeError, ValueError):
             pass
-        return None, None, bool(c.get("rotate"))
+        return None, None, quarter_turns(c.get("rotate"))
 
-    pts, fsize, rotate = camera_setup(cam)
+    pts, fsize, rotate = camera_setup(cam) if cams else (None, None, 0)
     st = {"cam": cam, "rotate": rotate, "show": True, "edit": pts is None, "help": True,
           "sel": 0, "drag": False, "full": False, "fsize": fsize, "shown": -1, "dirty": True, "warp_key": None,
           "warped": None, "mask": None, "tk_img": None, "img_item": None, "view": (1.0, 0.0, 0.0), "alive": True}
@@ -659,7 +663,7 @@ def trace_with_camera(parent, image):
     def compose(frame):
         f = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         if st["rotate"]:
-            f = cv2.rotate(f, cv2.ROTATE_180)
+            f = cv2.rotate(f, (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_180, cv2.ROTATE_90_COUNTERCLOCKWISE)[st["rotate"] - 1])
         fh, fw = f.shape[:2]
         nonlocal pts
         if st["fsize"] != (fw, fh):  # new camera or resolution: keep the corners in the same place
@@ -702,7 +706,7 @@ def trace_with_camera(parent, image):
             if st["edit"]:
                 text = ("Point the camera at the canvas. Drag handles 1-4 onto the canvas corners "
                         "(1 = top-left, clockwise). Arrows nudge the yellow one (Shift: 10x), Tab or 1-4 picks one.\n"
-                        "Canvas upside down? R turns the view.    C = done    H = hide this text")
+                        "Canvas sideways or upside down? R turns the view 90\u00b0.    C = done    H = hide this text")
             else:
                 text = ("Space = photo on/off    +/- or mouse wheel = see-through    C = corners    R = turn view    "
                         "N = next camera    F = full screen    H = hide this text    Esc = close")
@@ -777,11 +781,16 @@ def trace_with_camera(parent, image):
         win.focus_force()
 
     def turn_view():
-        """Rotate 180 degrees. The handles follow the canvas, and handle 1 is top-left on the screen again."""
-        st["rotate"] = not st["rotate"]
+        """Turn the view 90 degrees clockwise (e.g. a phone mounted upright for a tall canvas).
+
+        The handles follow the canvas, and handle 1 is the top-left one on the screen again.
+        """
+        st["rotate"] = (st["rotate"] + 1) % 4
         if st["fsize"]:
             fw, fh = st["fsize"]
-            pts[:] = [[fw - 1 - pts[(i + 2) % 4][0], fh - 1 - pts[(i + 2) % 4][1]] for i in range(4)]
+            # (x, y) -> (fh-1-y, x); what was bottom-left on the screen is now top-left
+            pts[:] = [[fh - 1 - pts[(i + 3) % 4][1], pts[(i + 3) % 4][0]] for i in range(4)]
+            st["fsize"] = (fh, fw)
 
     def set_opacity(v):
         opacity.set(round(min(max(v, 0.0), 1.0), 2))
