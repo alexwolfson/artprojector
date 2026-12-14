@@ -63,7 +63,20 @@ PRESETS = {
     "Custom size...": None,
 }
 
+ZOOM_MIN, ZOOM_MAX = 0.25, 2.0
+
+def fit_zoom(src_size, target_w, target_h):
+    """The zoom (below 1) at which the whole photo fits inside the canvas."""
+    sw, sh = src_size
+    r = target_w / target_h
+    return max(ZOOM_MIN, min(sw / r / sh, sh * r / sw))
+
 def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0):
+    """The photo framed for a target_w x target_h canvas.
+
+    zoom 1 fills the canvas (cropping what sticks out), above 1 zooms in. Below 1 the photo is smaller than
+    the canvas and the rest is black (transparent for an RGBA photo): pan then moves the photo on the canvas.
+    """
     sw, sh = src_img.size
     target_ratio = target_w / target_h
     src_ratio = sw / sh
@@ -77,12 +90,12 @@ def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0)
 
     cw = base_cw / zoom
     ch = base_ch / zoom
-    slack_x = max(0.0, sw - cw)
-    slack_y = max(0.0, sh - ch)
+    slack_x = sw - cw  # negative: the canvas is wider than the photo (zoomed out)
+    slack_y = sh - ch
 
     left = (slack_x / 2.0) * (1.0 + pan_x)
     top = (slack_y / 2.0) * (1.0 + pan_y)
-    cropped = src_img.crop((left, top, left + cw, top + ch))
+    cropped = src_img.crop((left, top, left + cw, top + ch))  # beyond the photo: black / transparent
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
 def parse_inches(text):
@@ -608,7 +621,7 @@ def trace_with_camera(parent, image):
                              "and choose its webcam mode (Android: USB options > Webcam).", parent=parent)
         return
 
-    photo = np.asarray(image.convert("RGB"))
+    photo = np.asarray(image.convert("RGBA"))  # transparent where a zoomed-out photo leaves the canvas bare
 
     def quarter_turns(v):
         """Saved view turn as quarter turns clockwise, 0-3 (older settings saved True for 180 degrees)."""
@@ -679,10 +692,11 @@ def trace_with_camera(parent, image):
             if key != st["warp_key"]:  # the photo only needs warping again when a corner moves
                 ih, iw = photo.shape[:2]
                 m = cv2.getPerspectiveTransform(np.float32([[0, 0], [iw, 0], [iw, ih], [0, ih]]), np.float32(pts))
-                st["warped"] = cv2.warpPerspective(photo, m, (fw, fh), flags=cv2.INTER_LINEAR,
-                                                   borderMode=cv2.BORDER_REPLICATE)  # no dark seam at the edge
-                st["mask"] = cv2.warpPerspective(np.full((ih, iw), 255, np.uint8), m, (fw, fh),
-                                                 flags=cv2.INTER_NEAREST)[..., None] > 0
+                warped = cv2.warpPerspective(photo, m, (fw, fh), flags=cv2.INTER_LINEAR,
+                                             borderMode=cv2.BORDER_REPLICATE)  # no dark seam at the edge
+                inside = cv2.warpPerspective(np.full((ih, iw), 255, np.uint8), m, (fw, fh), flags=cv2.INTER_NEAREST)
+                st["warped"] = np.ascontiguousarray(warped[..., :3])
+                st["mask"] = ((inside > 0) & (warped[..., 3] > 127))[..., None]
                 st["warp_key"] = key
             np.copyto(f, cv2.addWeighted(f, 1.0 - a, st["warped"], a, 0.0), where=st["mask"])
         return f
@@ -1094,8 +1108,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     scales.append(ttk.Scale(left_panel, from_=-1.0, to=1.0, variable=pan_y_var, length=T(230), command=lambda _v: update_preview()))
     scales[-1].grid(row=9, column=0, columnspan=4, sticky="w", pady=(0, 8))
 
-    ttk.Label(left_panel, text="Zoom In:").grid(row=10, column=0, columnspan=4, sticky="w")
-    scales.append(ttk.Scale(left_panel, from_=1.0, to=2.0, variable=zoom_var, length=T(230), command=lambda _v: update_preview()))
+    ttk.Label(left_panel, text="Zoom Out / In:").grid(row=10, column=0, columnspan=4, sticky="w")
+    scales.append(ttk.Scale(left_panel, from_=ZOOM_MIN, to=ZOOM_MAX, variable=zoom_var, length=T(230), command=lambda _v: update_preview()))
     scales[-1].grid(row=11, column=0, columnspan=4, sticky="w", pady=(0, 8))
     def reset_framing():
         pan_x_var.set(0.0)
@@ -1103,12 +1117,21 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         zoom_var.set(1.0)
         update_preview()
 
+    def fit_whole_photo():
+        dims = parse_dims()
+        if dims:
+            pan_x_var.set(0.0)
+            pan_y_var.set(0.0)
+            zoom_var.set(fit_zoom(preview_src.size, *dims))
+            update_preview()
+
     ttk.Checkbutton(left_panel, text="Show guides in preview", variable=thirds_var, command=lambda: update_preview()).grid(
         row=12, column=0, columnspan=4, sticky="w", pady=(2, 6)
     )
-    make_button(left_panel, "Reset Center & Zoom", reset_framing, S).grid(
-        row=13, column=0, columnspan=4, sticky="w", pady=(2, 10)
-    )
+    framing_btns = ttk.Frame(left_panel)
+    framing_btns.grid(row=13, column=0, columnspan=4, sticky="w", pady=(2, 10))
+    make_button(framing_btns, "Reset Center & Zoom", reset_framing, S).pack(side="left", padx=(0, 6))
+    make_button(framing_btns, "Fit Whole Photo", fit_whole_photo, S).pack(side="left")
 
     ttk.Separator(left_panel, orient="horizontal").grid(row=14, column=0, columnspan=4, sticky="ew", pady=6)
     ttk.Label(left_panel, text="3. Fit to Canvas", font="SectionFont").grid(
@@ -1147,11 +1170,15 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             parent=dialog,
         )
 
-    def framed_photo(dims):
-        """The photo as framed in this dialog, at the canvas aspect (1200 px on the long side)."""
+    def framed_photo(dims, transparent=False):
+        """The photo as framed in this dialog, at the canvas aspect (1200 px on the long side).
+
+        transparent: RGBA, with the canvas outside a zoomed-out photo see-through (for the camera view).
+        """
         rw, rh = dims
         tw, th = (1200, max(1, round(1200 * rh / rw))) if rw >= rh else (max(1, round(1200 * rw / rh)), 1200)
-        return crop_with_shift(preview_src, tw, th, pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+        return crop_with_shift(preview_src.convert("RGBA") if transparent else preview_src, tw, th,
+                               pan_x_var.get(), pan_y_var.get(), zoom_var.get())
 
     def save_framing(cfg):
         """Remember this photo's size and framing (returns the updated config)."""
@@ -1169,7 +1196,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         save_config(save_framing(load_config()))
-        trace_with_camera(dialog, framed_photo(dims))
+        trace_with_camera(dialog, framed_photo(dims, transparent=True))
         dialog.grab_set()  # the camera window took the grab
 
     def set_corners():

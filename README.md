@@ -14,6 +14,11 @@ rule-of-thirds guides). It writes two 1920x1080 JPGs next to the photo:
 Copy both to a USB drive for the projector, or show them straight from the
 computer (see **Projector computer** below).
 
+Zoom 1 fills the canvas, cropping what doesn't fit. Zoom out (below 1) to make
+the photo smaller than the canvas: **Fit Whole Photo** shows all of it, and the
+shift sliders then move it around, e.g. to paint it on part of the canvas. The
+rest is black, so the projector leaves it dark (in camera tracing it is clear).
+
 Text too small? Use **A−** / **A+** at the bottom of the dialog (or Ctrl +/−,
 Ctrl 0 to reset); the size is remembered. On Linux the file pickers are the
 desktop's own (via `zenity`, if installed).
