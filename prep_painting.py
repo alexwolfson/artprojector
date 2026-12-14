@@ -647,7 +647,9 @@ def trace_with_camera(parent, image, dims=None):
     pts, fsize, rotate = camera_setup(cam) if cams else (None, None, 0)
     st = {"cam": cam, "rotate": rotate, "show": True, "edit": pts is None, "help": True,
           "sel": 0, "drag": False, "full": False, "fsize": fsize, "shown": -1, "dirty": True, "warp_key": None,
-          "warped": None, "mask": None, "tk_img": None, "img_item": None, "view": (1.0, 0.0, 0.0), "alive": True}
+          "warped": None, "mask": None, "tk_img": None, "img_item": None, "view": (1.0, 0.0, 0.0), "alive": True,
+          # view: fit = zoomed to the paper while tracing; zoom/center = mouse-wheel zoom and drag (frame pixels)
+          "fit": saved.get("fit", True) is not False, "zoom": 1.0, "center": None, "pan": None}
     opacity = tk.DoubleVar(value=min(max(float(saved.get("opacity", 0.5)), 0.0), 1.0))
 
     win = tk.Toplevel(parent)
@@ -722,11 +724,13 @@ def trace_with_camera(parent, image, dims=None):
         if st["help"]:
             if st["edit"]:
                 text = ("Point the camera at the canvas. Drag handles 1-4 onto the canvas corners "
-                        "(1 = top-left, clockwise). Arrows nudge the yellow one (Shift: 10x), Tab or 1-4 picks one.\n"
+                        "(1 = top-left, clockwise). Arrows nudge the yellow one (Shift: 10x), Tab or 1-4 picks one. "
+                        "Mouse wheel zooms, right-drag moves.\n"
                         "Canvas sideways or upside down? R turns the view 90\u00b0.    C = done    H = hide this text")
             else:
-                text = ("Space = photo on/off    +/- or mouse wheel = see-through    C = corners    R = turn view    "
-                        "N = next camera    F = full screen    H = hide this text    Esc = close")
+                text = ("Mouse wheel = zoom, drag = move    Z = paper / whole view    Space = photo on/off    "
+                        "+/- = see-through    C = corners    R = turn view    N = next camera    F = full screen    "
+                        "H = hide this text    Esc = close")
             t = cv.create_text(cv.winfo_width() // 2, 12, text=text, fill="#ffffff", font="OverlayFont",
                                anchor="n", justify="center", width=max(200, cv.winfo_width() - 40), tags="ov")
             box = cv.bbox(t)
@@ -734,25 +738,84 @@ def trace_with_camera(parent, image, dims=None):
                                     stipple="gray50" if not IS_WINDOWS else "", outline="", tags="ov")
             cv.tag_lower(r, t)
 
+    def base_region(fw, fh):
+        """The part of the camera picture to fit in the window before any wheel zoom: (x0, y0, x1, y1).
+
+        While tracing, the paper (the corners plus a small margin); otherwise the whole picture.
+        """
+        if st["fit"] and not st["edit"] and pts and quad_is_valid(pts):
+            xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+            mx, my = 0.04 * (max(xs) - min(xs)), 0.04 * (max(ys) - min(ys))
+            return (max(0.0, min(xs) - mx), max(0.0, min(ys) - my), min(fw, max(xs) + mx), min(fh, max(ys) + my))
+        return (0.0, 0.0, fw, fh)
+
+    def view_center(fw, fh):
+        x0, y0, x1, y1 = base_region(fw, fh)
+        return st["center"] or ((x0 + x1) / 2, (y0 + y1) / 2)
+
     def render():
         f = compose(reader.frame)
         fh, fw = f.shape[:2]
         w, h = max(cv.winfo_width(), 1), max(cv.winfo_height(), 1)
-        s = min(w / fw, h / fh)
-        dw, dh = max(1, round(fw * s)), max(1, round(fh * s))
-        st["view"] = (s, (w - dw) / 2, (h - dh) / 2)
-        if (dw, dh) != (fw, fh):
+        x0, y0, x1, y1 = base_region(fw, fh)
+        cx, cy = view_center(fw, fh)
+        s = min(w / max(x1 - x0, 1.0), h / max(y1 - y0, 1.0)) * st["zoom"]
+        ox, oy = w / 2 - cx * s, h / 2 - cy * s
+        st["view"] = (s, ox, oy)
+        # The part of the picture that lands in the window, scaled to screen pixels
+        vx0, vy0 = max(0, int(-ox / s)), max(0, int(-oy / s))
+        vx1, vy1 = min(fw, int((w - ox) / s) + 1), min(fh, int((h - oy) / s) + 1)
+        if vx1 <= vx0 or vy1 <= vy0:
+            cv.delete("img")
+            st["tk_img"] = None
+            draw_overlay()
+            return
+        f = f[vy0:vy1, vx0:vx1]
+        dw, dh = max(1, round((vx1 - vx0) * s)), max(1, round((vy1 - vy0) * s))
+        if (dw, dh) != (vx1 - vx0, vy1 - vy0):
             f = cv2.resize(f, (dw, dh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-        img = Image.fromarray(f)
+        img = Image.fromarray(np.ascontiguousarray(f))
         if st["tk_img"] is not None and (st["tk_img"].width(), st["tk_img"].height()) == (dw, dh):
             st["tk_img"].paste(img)
         else:
             st["tk_img"] = ImageTk.PhotoImage(img)
             cv.delete("img")
-            cv.create_image(w // 2, h // 2, image=st["tk_img"], tags="img")
+            cv.create_image(0, 0, image=st["tk_img"], anchor="nw", tags="img")
             cv.tag_lower("img")
-        cv.coords("img", w // 2, h // 2)
+        cv.coords("img", round(ox + vx0 * s), round(oy + vy0 * s))
         draw_overlay()
+
+    def reset_view():
+        st["zoom"], st["center"] = 1.0, None
+        st["dirty"] = True
+
+    def zoom_at(x, y, factor):
+        """Wheel zoom (1x-8x of the fitted view) keeping the point under the mouse in place."""
+        if not st["fsize"]:
+            return
+        fw, fh = st["fsize"]
+        z = min(max(st["zoom"] * factor, 1.0), 8.0)
+        if z == st["zoom"]:
+            return
+        s, ox, oy = st["view"]
+        px, py = (x - ox) / s, (y - oy) / s
+        cx, cy = view_center(fw, fh)
+        k = st["zoom"] / z
+        st["zoom"] = z
+        st["center"] = None if z == 1.0 else (min(max(px + (cx - px) * k, 0.0), fw), min(max(py + (cy - py) * k, 0.0), fh))
+        st["dirty"] = True
+
+    def start_pan(e):
+        if st["fsize"]:
+            st["pan"] = (e.x, e.y, view_center(*st["fsize"]))
+
+    def do_pan(e):
+        if st["pan"] and st["fsize"]:
+            x, y, (cx, cy) = st["pan"]
+            s = st["view"][0]
+            fw, fh = st["fsize"]
+            st["center"] = (min(max(cx - (e.x - x) / s, 0.0), fw), min(max(cy - (e.y - y) / s, 0.0), fh))
+            st["dirty"] = True
 
     def tick():
         if not st["alive"]:
@@ -795,6 +858,7 @@ def trace_with_camera(parent, image, dims=None):
         reader, st["cam"], st["shown"] = new, got, -1
         pts, st["fsize"], st["rotate"] = camera_setup(got)
         st["edit"] = pts is None
+        reset_view()
         camera_var.set(names[got])
         win.focus_force()
 
@@ -804,6 +868,7 @@ def trace_with_camera(parent, image, dims=None):
         The handles follow the canvas, and handle 1 is the top-left one on the screen again.
         """
         st["rotate"] = (st["rotate"] + 1) % 4
+        reset_view()
         if st["fsize"]:
             fw, fh = st["fsize"]
             # (x, y) -> (fh-1-y, x); what was bottom-left on the screen is now top-left
@@ -820,6 +885,8 @@ def trace_with_camera(parent, image, dims=None):
                                  "1 = top-left, 2 = top-right, 3 = bottom-right, 4 = bottom-left.", parent=win)
             return
         st[name] = not st[name]
+        if name in ("edit", "fit"):
+            reset_view()
         if name == "full":
             win.attributes("-fullscreen", st["full"])
         st["dirty"] = True
@@ -831,7 +898,8 @@ def trace_with_camera(parent, image, dims=None):
         if reader.running:
             reader.close()
         remember_camera()
-        save_config(dict(load_config(), trace={"camera": names[st["cam"]], "opacity": round(opacity.get(), 2), "cams": per_cam}))
+        save_config(dict(load_config(), trace={"camera": names[st["cam"]], "opacity": round(opacity.get(), 2), "fit": st["fit"],
+                                                 "cams": per_cam}))
         win.destroy()
 
     def nearest(x, y):
@@ -844,18 +912,22 @@ def trace_with_camera(parent, image, dims=None):
             i, dist = nearest(e.x, e.y)
             st["sel"], st["drag"] = i, dist < 80
             st["dirty"] = True
+        else:  # tracing: dragging moves the view
+            start_pan(e)
 
     def on_motion(e):
         if st["drag"]:
             pts[st["sel"]] = to_frame(e.x, e.y)
             st["dirty"] = True
+        else:
+            do_pan(e)
 
     def on_release(_e):
-        st["drag"] = False
+        st["drag"], st["pan"] = False, None
 
     def on_wheel(e):
         up = e.num == 4 or getattr(e, "delta", 0) > 0
-        set_opacity(opacity.get() + (0.05 if up else -0.05))
+        zoom_at(e.x, e.y, 1.25 if up else 1 / 1.25)
 
     def on_key(e):
         k = e.keysym
@@ -880,6 +952,8 @@ def trace_with_camera(parent, image, dims=None):
             toggle("edit")
         elif k.lower() == "r":
             turn_view()
+        elif k.lower() == "z":
+            toggle("fit")
         elif k.lower() == "n":
             switch_camera()
         elif k.lower() == "h":
@@ -905,7 +979,7 @@ def trace_with_camera(parent, image, dims=None):
     ttk.Label(bar, text="See-through:").pack(side="left", padx=(4, 6))
     make_slider(bar, 0.0, 1.0, opacity, int(200 * S), lambda _v: refresh()).pack(side="left", padx=(0, 12))
     for text, cmd in (("Photo on/off (Space)", lambda: toggle("show")), ("Corners (C)", lambda: toggle("edit")),
-                      ("Turn view (R)", lambda: (turn_view(), refresh())),
+                      ("Turn view (R)", lambda: (turn_view(), refresh())), ("Paper / whole (Z)", lambda: toggle("fit")),
                       ("Full screen (F)", lambda: toggle("full"))):
         b = make_button(bar, text, cmd, S)
         b.configure(takefocus=0)
@@ -916,6 +990,9 @@ def trace_with_camera(parent, image, dims=None):
     cv.bind("<ButtonPress-1>", on_press)
     cv.bind("<B1-Motion>", on_motion)
     cv.bind("<ButtonRelease-1>", on_release)
+    cv.bind("<ButtonPress-3>", start_pan)  # right-drag moves the view, also while setting corners
+    cv.bind("<B3-Motion>", do_pan)
+    cv.bind("<ButtonRelease-3>", on_release)
     cv.bind("<MouseWheel>", on_wheel)
     cv.bind("<Button-4>", on_wheel)
     cv.bind("<Button-5>", on_wheel)

@@ -98,9 +98,12 @@ by USB, then USB options > **Webcam**).
    phone upright and turn the view: the canvas then fills the picture and shows
    more detail.
    Press **C** when done.
-4. Trace. **Space** turns the photo on and off, **+/-**, the mouse wheel or the
-   slider set how see-through it is, **C** adjusts the corners again,
-   **F** is full screen, **Esc** closes.
+4. Trace. The view zooms to the paper, cutting off the table around it
+   (**Z** switches between the paper and the whole camera view). The mouse
+   wheel zooms in further and dragging moves the view. **Space** turns the photo
+   on and off, **+/-** or the slider set how see-through it is, **C** adjusts
+   the corners again (the wheel zooms there too, right-drag moves), **F** is
+   full screen, **Esc** closes.
 
 Pick the camera in the **Camera** list at the bottom (or press **N** for the
 next one). Each camera keeps its own corners and view turn, and the last camera
