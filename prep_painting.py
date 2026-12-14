@@ -578,12 +578,13 @@ def list_cameras(cv2):
             cams[k] = (i, f"{name} ({seen[name]})")
     return cams
 
-def trace_with_camera(parent, image):
+def trace_with_camera(parent, image, dims=None):
     """Projector-free tracing: live camera view of the canvas with the photo laid over it.
 
     The camera (a webcam or a phone used as a webcam) looks down at the canvas. Handles 1-4 go on the canvas
     corners as the camera sees them; the photo is warped onto them and blended in, so the screen shows the
-    pencil and hand on top of the photo. image: the framed photo (canvas aspect).
+    pencil and hand on top of the photo. image: the framed photo (canvas aspect). dims: canvas (width, height);
+    each camera's corners are kept with the canvas they were set for, and start afresh for another one.
     """
     os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")  # no warnings for every camera number tried
     try:
@@ -632,6 +633,8 @@ def trace_with_camera(parent, image):
         c = per_cam.get(names[pos])
         if not isinstance(c, dict):
             return None, None, False
+        if dims and not same_dims(c.get("dims"), dims):  # another canvas (or turned): set the corners again
+            return None, None, quarter_turns(c.get("rotate"))
         try:
             p = [[float(x), float(y)] for x, y in c["corners"]]
             fs = tuple(int(v) for v in c["frame_size"])
@@ -765,6 +768,7 @@ def trace_with_camera(parent, image):
     def remember_camera():
         per_cam[names[st["cam"]]] = {
             "rotate": st["rotate"], "frame_size": list(st["fsize"]) if st["fsize"] else None,
+            "dims": list(dims) if dims else None,
             "corners": [[round(x, 1), round(y, 1)] for x, y in pts] if pts and quad_is_valid(pts) else None}
 
     def switch_camera(pos=None):
@@ -1120,10 +1124,10 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     h_entry = ttk.Entry(left_panel, textvariable=height_var, width=7)
     h_entry.grid(row=2, column=3, sticky="w", padx=(6, 0), pady=4)
 
-    ttk.Radiobutton(left_panel, text="Portrait", variable=orient_var, value="portrait", command=lambda: update_preview()).grid(
+    ttk.Radiobutton(left_panel, text="Portrait", variable=orient_var, value="portrait", command=lambda: on_orient_change()).grid(
         row=3, column=0, columnspan=2, sticky="w", pady=(4, 8)
     )
-    ttk.Radiobutton(left_panel, text="Landscape", variable=orient_var, value="landscape", command=lambda: update_preview()).grid(
+    ttk.Radiobutton(left_panel, text="Landscape", variable=orient_var, value="landscape", command=lambda: on_orient_change()).grid(
         row=3, column=2, columnspan=2, sticky="w", pady=(4, 8)
     )
 
@@ -1228,7 +1232,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         save_config(save_framing(load_config()))
-        trace_with_camera(dialog, framed_photo(dims, transparent=True))
+        trace_with_camera(dialog, framed_photo(dims, transparent=True), dims)
         dialog.grab_set()  # the camera window took the grab
 
     def set_corners():
@@ -1350,15 +1354,39 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         preview_ref["tk_img"] = tk_img
         preview_label.configure(image=tk_img)
 
+    def typed_sizes():
+        """(width, height) as typed, or None if either is not a positive size yet."""
+        try:
+            w, h = parse_inches(width_var.get()), parse_inches(height_var.get())
+        except ValueError:
+            return None
+        return (w, h) if w > 0 and h > 0 else None
+
+    def match_fields_to_orientation():
+        """Show the longer side as Width in landscape and as Height in portrait (as typed: 11 1/2 stays)."""
+        typed = typed_sizes()
+        if typed and (typed[0] > typed[1]) != (orient_var.get() == "landscape") and typed[0] != typed[1]:
+            w_text, h_text = width_var.get(), height_var.get()
+            width_var.set(h_text)
+            height_var.set(w_text)
+
+    def on_orient_change():
+        match_fields_to_orientation()
+        update_preview()
+
     def on_preset_change(_event=None):
         dims = PRESETS.get(preset_var.get())
         if dims:
             width_var.set(f"{dims[0]:g}")
             height_var.set(f"{dims[1]:g}")
+            match_fields_to_orientation()
             update_preview()
 
     def on_manual_edit(_event=None):
         preset_var.set("Custom size...")
+        typed = typed_sizes()
+        if typed and typed[0] != typed[1]:  # typed wider than tall: that's landscape (and the reverse)
+            orient_var.set("landscape" if typed[0] > typed[1] else "portrait")
         update_preview()
 
     preset_box.bind("<<ComboboxSelected>>", on_preset_change)
@@ -1426,6 +1454,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     make_button(btn_row, "Create Projector Files", on_ok, S, primary=True).pack(side="left", padx=8)
     make_button(btn_row, "Cancel", dialog.destroy, S).pack(side="left", padx=8)
 
+    match_fields_to_orientation()  # framings saved by older versions kept portrait order in landscape
     update_preview()
     dialog.update_idletasks()
     x = (dialog.winfo_screenwidth() - dialog.winfo_width()) // 2
