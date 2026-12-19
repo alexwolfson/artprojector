@@ -60,11 +60,15 @@ land as a rectangle exactly on the canvas. It replaces the ruler calibration.
    The photo is shown warped onto the handles as you move them; **Space** hides
    or shows it. To adjust the framing right on the canvas, drag the photo
    (away from the handles) to move it, and use the mouse wheel (5% steps) or
-   **+/-** (1%, **Alt +/-** 0.1%) to zoom it; the dialog's sliders follow.
+   **=** and **-** to zoom it: the photo grows or shrinks by 1 px at the
+   canvas's left and right edges (**Shift**: 10 px, so **+** on a US keyboard;
+   **Alt**: 1/4 px). The dialog's sliders follow.
    For fine moves, press **5** or **P** (or Tab past handle 4) to select the
    photo (yellow outline): the arrow keys then move the photo instead of a
    handle, by the same steps (1 px, Shift 10 px, Alt 1/4 px). **1-4** goes back
-   to the handles. **Enter** saves, **Esc** cancels (and puts the framing back too).
+   to the handles. The photo can be moved past the canvas edge (bare canvas
+   shows on the other side); **Reset Center & Zoom** or **Fit Whole Photo** in the
+   dialog undoes that. **Enter** saves, **Esc** cancels (and puts the framing back too).
 5. **Create Projector Files** writes the warped `01_align` and `02_paint` images.
 
 **Check once:** play `01_align` from the USB drive (not HDMI) and confirm the
@@ -82,7 +86,7 @@ photo warped live onto them. Nudge the corners until the projected lines sit
 on what is already painted (an eye, a collar edge); Space blinks the photo to
 compare. If the whole picture is just a little off (shifted or slightly too
 big or small), it can be quicker to press **5** and nudge or zoom the photo
-itself with the arrows and +/-. Then **Create Projector Files** again. Tip: during the first setup,
+itself with the arrows and =/-. Then **Create Projector Files** again. Tip: during the first setup,
 make small pencil marks on the canvas sides where the green centre ticks land;
 they are easier to match precisely than rounded canvas corners.
 

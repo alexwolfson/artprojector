@@ -78,11 +78,13 @@ def crop_size(src_size, target_w, target_h, zoom=1.0):
     base_cw, base_ch = (sh * r, sh) if sw / sh > r else (sw, sw / r)
     return base_cw / zoom, base_ch / zoom
 
-def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0):
+def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0, off_x=0.0, off_y=0.0):
     """The photo framed for a target_w x target_h canvas.
 
     zoom 1 fills the canvas (cropping what sticks out), above 1 zooms in. Below 1 the photo is smaller than
     the canvas and the rest is black (transparent for an RGBA photo): pan then moves the photo on the canvas.
+    off_x, off_y: an extra move of the photo (fractions of the canvas, + = right / down) beyond what pan
+    allows, e.g. past the canvas edge, leaving bare canvas on the other side.
     """
     sw, sh = src_img.size
     target_ratio = target_w / target_h
@@ -100,8 +102,8 @@ def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0)
     slack_x = sw - cw  # negative: the canvas is wider than the photo (zoomed out)
     slack_y = sh - ch
 
-    left = (slack_x / 2.0) * (1.0 + pan_x)
-    top = (slack_y / 2.0) * (1.0 + pan_y)
+    left = (slack_x / 2.0) * (1.0 + pan_x) - off_x * cw
+    top = (slack_y / 2.0) * (1.0 + pan_y) - off_y * ch
     eps = 1e-6
     if left >= -eps and top >= -eps and left + cw <= sw + eps and top + ch <= sh + eps:
         # Inside the photo: resize straight from the fractional box, so sub-pixel moves (1/4 px nudges) show
@@ -235,7 +237,7 @@ def _draw_marks(draw, pts, mids=None):
             nx, ny = -nx, -ny
         draw.line([(mx, my), (mx + 18 * nx / length, my + 18 * ny / length)], fill=green, width=3)
 
-def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=None):
+def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=None, off_x=0.0, off_y=0.0):
     """(align, paint) 1920x1080 images.
 
     corners (4 projector-pixel points, TL TR BR BL): the image is perspective-warped onto them (keystone).
@@ -249,7 +251,7 @@ def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=
         right = ((corners[2][0] - corners[1][0]) ** 2 + (corners[2][1] - corners[1][1]) ** 2) ** 0.5
         s = max(max(top, bottom) / rw, max(left, right) / rh)  # source as detailed as the widest projected edge
         tw, th = max(1, round(rw * s)), max(1, round(rh * s))
-        fitted = crop_with_shift(src, tw, th, pan_x, pan_y, zoom)
+        fitted = crop_with_shift(src, tw, th, pan_x, pan_y, zoom, off_x, off_y)
         coeffs = perspective_coeffs(corners, [(0, 0), (tw, 0), (tw, th), (0, th)])
         paint = fitted.transform((PROJ_W, PROJ_H), Image.Transform.PERSPECTIVE, coeffs,
                                  Image.Resampling.BICUBIC, fillcolor=(0, 0, 0))
@@ -268,7 +270,7 @@ def render_outputs(src, dims, pan_x=0.0, pan_y=0.0, zoom=1.0, ppi=None, corners=
     y1 = y0 + box_h
 
     paint = Image.new("RGB", (PROJ_W, PROJ_H), (0, 0, 0))
-    paint.paste(crop_with_shift(src, box_w, box_h, pan_x, pan_y, zoom), (x0, y0))
+    paint.paste(crop_with_shift(src, box_w, box_h, pan_x, pan_y, zoom, off_x, off_y), (x0, y0))
 
     align = paint.copy()
     draw = ImageDraw.Draw(align)
@@ -399,8 +401,12 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             cv.create_text(x + 56 * dx / n, y + 56 * dy / n, text=str(i + 1), fill=col, font="HandleFont")
         if st["help"]:
             if photo_sel:
-                status = "Photo selected (yellow outline): arrows move it, +/- zoom it" + (
-                    f"    zoom {framing['state']()['zoom']:.3f}" if "state" in framing else "")
+                status = "Photo selected (yellow outline): arrows move it, = and - zoom it"
+                if "state" in framing:
+                    fs = framing["state"]()
+                    status += f"    zoom {fs['zoom']:.3f}"
+                    if any(abs(o) > 1e-9 for o in fs.get("off", ())):
+                        status += "    (moved past the canvas edge)"
             else:
                 p = pts[st["sel"]]
                 status = f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}"
@@ -410,8 +416,9 @@ def calibrate_corners(parent, corners, image=None, framing=None):
                 "Arrow keys nudge the yellow one 1 px (Shift: 10 px, Alt: 1/4 px). "
                 + ("Tab, 1-4 or 5/P (photo) picks one." if framing else "Tab or 1-4 picks a handle."),
                 *(["Space = photo on/off: line it up with what is already painted."] if image is not None else []),
-                *(["Move the photo: drag away from the handles.  Zoom it: mouse wheel (5%), "
-                   "+/- (1%), Alt +/- (0.1%)."] if framing else []),
+                *(["Move the photo: drag away from the handles (it can go past the canvas edge).",
+                   "Zoom it: mouse wheel (5%), or = and - by 1 px at the edges (Shift: 10 px, Alt: 1/4 px)."]
+                  if framing else []),
                 "Enter = save    Esc = cancel    H = hide this text",
                 status + ("" if ok else "    (corners are crossed or out of order)"),
             ]
@@ -492,9 +499,12 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             st["help"] = not st["help"]
         elif k == "space" and image is not None:
             st["show_img"] = not st["show_img"]
-        elif k in ("plus", "equal", "KP_Add", "minus", "KP_Subtract") and framing:
-            f = 1.001 if e.state & ALT_MASK else 1.01  # small steps; the mouse wheel does 5%
-            framing["zoom"](1 / f if k in ("minus", "KP_Subtract") else f)
+        elif k in ("plus", "equal", "KP_Add", "minus", "underscore", "KP_Subtract") and framing:
+            # Like the arrows: the photo grows / shrinks by `step` projector px at the canvas's left and right
+            # edges (1 px, Shift 10, Alt 1/4). On a US keyboard + is Shift+=, so = is 1 px and + is 10 px.
+            cw, _ch = canvas_size_proj()
+            f = 1 + 2 * step / cw if cw > 1 and quad_is_valid(pts) else 1.01
+            framing["zoom"](1 / f if k in ("minus", "underscore", "KP_Subtract") else f)
             new_framing()
             return "break"
         elif k in ("Return", "KP_Enter"):
@@ -1250,6 +1260,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     pan_x_var = tk.DoubleVar(value=0.0)
     pan_y_var = tk.DoubleVar(value=0.0)
     zoom_var = tk.DoubleVar(value=1.0)
+    off_x_var = tk.DoubleVar(value=0.0)  # extra move past the pan limits (set in the corner window)
+    off_y_var = tk.DoubleVar(value=0.0)
     thirds_var = tk.BooleanVar(value=True)
     cfg = load_config()
     # Same photo again (e.g. re-aligning after the projector was bumped): restore its size and framing,
@@ -1261,6 +1273,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
                 var.set(str(saved[k]))
             for var, k in ((pan_x_var, "pan_x"), (pan_y_var, "pan_y"), (zoom_var, "zoom")):
                 var.set(float(saved[k]))
+            off_x_var.set(float(saved.get("off_x", 0.0)))  # older framings have none
+            off_y_var.set(float(saved.get("off_y", 0.0)))
         except (KeyError, TypeError, ValueError):
             pass
     # Last used mode; new setups start in Corners (best with a laptop on HDMI). Old configs: exact -> ruler.
@@ -1322,6 +1336,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     def reset_framing():
         pan_x_var.set(0.0)
         pan_y_var.set(0.0)
+        off_x_var.set(0.0)
+        off_y_var.set(0.0)
         zoom_var.set(1.0)
         update_preview()
 
@@ -1330,6 +1346,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         if dims:
             pan_x_var.set(0.0)
             pan_y_var.set(0.0)
+            off_x_var.set(0.0)
+            off_y_var.set(0.0)
             zoom_var.set(fit_zoom(preview_src.size, *dims))
             update_preview()
 
@@ -1386,7 +1404,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         rw, rh = dims
         tw, th = (1200, max(1, round(1200 * rh / rw))) if rw >= rh else (max(1, round(1200 * rw / rh)), 1200)
         return crop_with_shift(preview_src.convert("RGBA") if transparent else preview_src, tw, th,
-                               pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+                               pan_x_var.get(), pan_y_var.get(), zoom_var.get(), off_x_var.get(), off_y_var.get())
 
     def save_framing(cfg):
         """Remember this photo's size and framing (returns the updated config)."""
@@ -1394,7 +1412,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             framings = {k: v for k, v in (cfg.get("framings") or {}).items() if k != photo_key}
             framings[photo_key] = {"width": width_var.get(), "height": height_var.get(), "preset": preset_var.get(),
                                    "orient": orient_var.get(), "pan_x": pan_x_var.get(), "pan_y": pan_y_var.get(),
-                                   "zoom": zoom_var.get()}
+                                   "zoom": zoom_var.get(), "off_x": off_x_var.get(), "off_y": off_y_var.get()}
             cfg["framings"] = dict(list(framings.items())[-MAX_FRAMINGS:])  # newest last
         return cfg
 
@@ -1413,16 +1431,33 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             messagebox.showerror("Invalid Size", "Enter the canvas size first.", parent=dialog)
             return
         start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
-        before = (pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+        framing_vars = (pan_x_var, pan_y_var, zoom_var, off_x_var, off_y_var)
+        before = tuple(v.get() for v in framing_vars)
         rw, rh = dims
 
         def move(dx, dy):
-            """Move the photo with the mouse: dx, dy are fractions of the canvas width / height."""
+            """Move the photo: dx, dy are fractions of the canvas width / height (+ = right / down).
+
+            Uses pan while it can; past its limits (or when the photo has the canvas shape, so pan
+            can't move it) the rest goes into the offset, so the photo can move past the canvas edge.
+            A move back first undoes the offset, so pan stays as it was.
+            """
             cw, ch = crop_size(preview_src.size, rw, rh, zoom_var.get())
             sw, sh = preview_src.size
-            for var, d, c, slack in ((pan_x_var, dx, cw, sw - cw), (pan_y_var, dy, ch, sh - ch)):
-                if abs(slack) > 1e-6:  # the crop moves the other way, by slack/2 per unit of pan
-                    var.set(min(max(var.get() - d * c / (slack / 2), -1.0), 1.0))
+            for pan_var, off_var, d, c, slack in ((pan_x_var, off_x_var, dx, cw, sw - cw),
+                                                  (pan_y_var, off_y_var, dy, ch, sh - ch)):
+                off = off_var.get()
+                if off * d < 0:  # moving back towards no offset
+                    t = max(d, -off) if d < 0 else min(d, -off)
+                    off, d = off + t, d - t
+                if d and abs(slack) > 1e-6:  # the crop moves the other way, by slack/2 per unit of pan
+                    pan = pan_var.get()
+                    new_pan = min(max(pan - d * c / (slack / 2), -1.0), 1.0)
+                    d -= (pan - new_pan) * (slack / 2) / c  # the part pan took
+                    pan_var.set(new_pan)
+                if abs(d) > 1e-12:
+                    off += d
+                off_var.set(min(max(off, -1.0), 1.0))  # at most a whole canvas off
             update_preview()
 
         def zoom(factor):
@@ -1431,10 +1466,10 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
 
         pts = calibrate_corners(dialog, start, framed_photo(dims),
                                 {"move": move, "zoom": zoom, "image": lambda: framed_photo(dims),
-                                 "state": lambda: {"zoom": zoom_var.get()}})
+                                 "state": lambda: {"zoom": zoom_var.get(), "off": (off_x_var.get(), off_y_var.get())}})
         dialog.grab_set()  # the corner window took the grab
         if not pts:  # cancelled: the framing goes back too
-            for var, v in zip((pan_x_var, pan_y_var, zoom_var), before):
+            for var, v in zip(framing_vars, before):
                 var.set(v)
         if pts:
             corners_ref.update(pts=pts, dims=list(dims))
@@ -1533,7 +1568,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         else:
             ph, pw = max_prev, max(40, int(round(max_prev * (rw / rh))))
 
-        prev_crop = crop_with_shift(preview_src, pw, ph, pan_x_var.get(), pan_y_var.get(), zoom_var.get())
+        prev_crop = crop_with_shift(preview_src, pw, ph, pan_x_var.get(), pan_y_var.get(), zoom_var.get(),
+                                    off_x_var.get(), off_y_var.get())
         draw = ImageDraw.Draw(prev_crop)
         if thirds_var.get():
             for frac in (1 / 3, 2 / 3):
@@ -1616,6 +1652,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             "pan_x": pan_x_var.get(),
             "pan_y": pan_y_var.get(),
             "zoom": zoom_var.get(),
+            "off_x": off_x_var.get(),
+            "off_y": off_y_var.get(),
             "ppi": ppi,
             "corners": corners,
         })
@@ -1689,7 +1727,8 @@ def main():
     ppi = settings.get("ppi")
     corners = settings.get("corners")
     align_canvas, paint_canvas = render_outputs(
-        src, (rw, rh), settings["pan_x"], settings["pan_y"], settings["zoom"], ppi, corners
+        src, (rw, rh), settings["pan_x"], settings["pan_y"], settings["zoom"], ppi, corners,
+        settings.get("off_x", 0.0), settings.get("off_y", 0.0)
     )
 
     base_name = os.path.splitext(os.path.basename(img_path))[0]
