@@ -127,8 +127,13 @@ Needs OpenCV: on Linux `sudo apt install python3-opencv`; on Windows
 
 1. Install Python from https://www.python.org/downloads/ (keep **tcl/tk** ticked
    in the installer; it is by default).
-2. Download this repo (GitHub: **Code → Download ZIP**) and unzip it, e.g. to
-   `Documents\artprojector`.
+2. Download this repo (GitHub: **Code → Download ZIP**) and unzip it to your
+   user folder, so it ends up as `C:\Users\<name>\artprojector` (type
+   `%USERPROFILE%` in File Explorer's address bar to get there; rename
+   `artprojector-main` to `artprojector`). Avoid Documents and Desktop: OneDrive
+   often redirects them, which makes the folder hard to find and can sync or
+   lock files. To update later, download and unzip again over the same folder;
+   settings live in `%APPDATA%\artprojector` and are kept.
 3. Double-click `run_windows.bat`. The first run installs Pillow, then the app
    starts. Or from a terminal: `py -m pip install pillow` then `py prep_painting.py`.
    Tip: right-click `run_windows.bat` → Send to → Desktop (create shortcut).
