@@ -19,6 +19,12 @@ the photo smaller than the canvas: **Fit Whole Photo** shows all of it, and the
 shift sliders then move it around, e.g. to paint it on part of the canvas. The
 rest is black, so the projector leaves it dark (in camera tracing it is clear).
 
+You can also **drag the photo in the preview** (the mouse wheel there zooms).
+Dragging goes past the sliders' limits: the photo can be pushed partly off the
+canvas, e.g. to leave one side bare for something painted without the photo.
+**Reset Center & Zoom** or **Fit Whole Photo** brings it back. The framing,
+including such a move, is remembered for that photo.
+
 Text too small? Use **A−** / **A+** at the bottom of the dialog (or Ctrl +/−,
 Ctrl 0 to reset); the size is remembered. On Linux the file pickers are the
 desktop's own (via `zenity`, if installed).

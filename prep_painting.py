@@ -1425,6 +1425,36 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         trace_with_camera(dialog, framed_photo(dims, transparent=True), dims)
         dialog.grab_set()  # the camera window took the grab
 
+    def move_photo(dims, dx, dy):
+        """Move the photo: dx, dy are fractions of the canvas width / height (+ = right / down).
+
+        Uses pan while it can; past its limits (or when the photo has the canvas shape, so pan
+        can't move it) the rest goes into the offset, so the photo can move past the canvas edge.
+        A move back first undoes the offset, so pan stays as it was.
+        """
+        rw, rh = dims
+        cw, ch = crop_size(preview_src.size, rw, rh, zoom_var.get())
+        sw, sh = preview_src.size
+        for pan_var, off_var, d, c, slack in ((pan_x_var, off_x_var, dx, cw, sw - cw),
+                                              (pan_y_var, off_y_var, dy, ch, sh - ch)):
+            off = off_var.get()
+            if off * d < 0:  # moving back towards no offset
+                t = max(d, -off) if d < 0 else min(d, -off)
+                off, d = off + t, d - t
+            if d and abs(slack) > 1e-6:  # the crop moves the other way, by slack/2 per unit of pan
+                pan = pan_var.get()
+                new_pan = min(max(pan - d * c / (slack / 2), -1.0), 1.0)
+                d -= (pan - new_pan) * (slack / 2) / c  # the part pan took
+                pan_var.set(new_pan)
+            if abs(d) > 1e-12:
+                off += d
+            off_var.set(min(max(off, -1.0), 1.0))  # at most a whole canvas off
+        update_preview()
+
+    def zoom_photo(factor):
+        zoom_var.set(min(max(zoom_var.get() * factor, ZOOM_MIN), ZOOM_MAX))
+        update_preview()
+
     def set_corners():
         dims = parse_dims()
         if not dims:
@@ -1433,39 +1463,9 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         start = corners_ref["pts"] if corners_ref["pts"] and same_dims(corners_ref["dims"], dims) else default_corners(*dims)
         framing_vars = (pan_x_var, pan_y_var, zoom_var, off_x_var, off_y_var)
         before = tuple(v.get() for v in framing_vars)
-        rw, rh = dims
-
-        def move(dx, dy):
-            """Move the photo: dx, dy are fractions of the canvas width / height (+ = right / down).
-
-            Uses pan while it can; past its limits (or when the photo has the canvas shape, so pan
-            can't move it) the rest goes into the offset, so the photo can move past the canvas edge.
-            A move back first undoes the offset, so pan stays as it was.
-            """
-            cw, ch = crop_size(preview_src.size, rw, rh, zoom_var.get())
-            sw, sh = preview_src.size
-            for pan_var, off_var, d, c, slack in ((pan_x_var, off_x_var, dx, cw, sw - cw),
-                                                  (pan_y_var, off_y_var, dy, ch, sh - ch)):
-                off = off_var.get()
-                if off * d < 0:  # moving back towards no offset
-                    t = max(d, -off) if d < 0 else min(d, -off)
-                    off, d = off + t, d - t
-                if d and abs(slack) > 1e-6:  # the crop moves the other way, by slack/2 per unit of pan
-                    pan = pan_var.get()
-                    new_pan = min(max(pan - d * c / (slack / 2), -1.0), 1.0)
-                    d -= (pan - new_pan) * (slack / 2) / c  # the part pan took
-                    pan_var.set(new_pan)
-                if abs(d) > 1e-12:
-                    off += d
-                off_var.set(min(max(off, -1.0), 1.0))  # at most a whole canvas off
-            update_preview()
-
-        def zoom(factor):
-            zoom_var.set(min(max(zoom_var.get() * factor, ZOOM_MIN), ZOOM_MAX))
-            update_preview()
-
         pts = calibrate_corners(dialog, start, framed_photo(dims),
-                                {"move": move, "zoom": zoom, "image": lambda: framed_photo(dims),
+                                {"move": lambda dx, dy: move_photo(dims, dx, dy), "zoom": zoom_photo,
+                                 "image": lambda: framed_photo(dims),
                                  "state": lambda: {"zoom": zoom_var.get(), "off": (off_x_var.get(), off_y_var.get())}})
         dialog.grab_set()  # the corner window took the grab
         if not pts:  # cancelled: the framing goes back too
@@ -1496,8 +1496,32 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     info_label.grid(row=19, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
     ttk.Label(right_panel, text="Canvas Crop Preview (Green = Canvas Edge)", font="CaptionFont").pack(pady=(0, 6))
-    preview_label = tk.Label(right_panel, bg="#1a1a1a", width=PREV, height=PREV)
+    preview_label = tk.Label(right_panel, bg="#1a1a1a", width=PREV, height=PREV, cursor="fleur")
     preview_label.pack()
+    ttk.Label(right_panel, text="Drag the photo to move it (also past the edge); mouse wheel zooms.",
+              font="CaptionFont").pack(pady=(4, 0))
+
+    def preview_press(e):
+        preview_ref["drag"] = (e.x, e.y)
+
+    def preview_drag(e):
+        """Move the photo with the mouse in the preview, as in the corner window."""
+        start, size, dims = preview_ref.get("drag"), preview_ref.get("canvas_px"), parse_dims()
+        if not (start and size and dims):
+            return
+        x, y = start
+        if abs(e.x - x) >= 1 or abs(e.y - y) >= 1:
+            move_photo(dims, (e.x - x) / size[0], (e.y - y) / size[1])
+            preview_ref["drag"] = (e.x, e.y)
+
+    def preview_wheel(e):
+        zoom_photo(1.05 if (e.num == 4 or getattr(e, "delta", 0) > 0) else 1 / 1.05)
+
+    preview_label.bind("<ButtonPress-1>", preview_press)
+    preview_label.bind("<B1-Motion>", preview_drag)
+    preview_label.bind("<ButtonRelease-1>", lambda _e: preview_ref.update(drag=None))
+    for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        preview_label.bind(ev, preview_wheel)
 
     def parse_dims():
         try:
@@ -1582,6 +1606,7 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
         tk_img = ImageTk.PhotoImage(backing)
         preview_ref["tk_img"] = tk_img
         preview_label.configure(image=tk_img)
+        preview_ref["canvas_px"] = (pw, ph)
 
     def typed_sizes():
         """(width, height) as typed, or None if either is not a positive size yet."""
