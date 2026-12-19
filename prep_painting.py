@@ -102,6 +102,11 @@ def crop_with_shift(src_img, target_w, target_h, pan_x=0.0, pan_y=0.0, zoom=1.0)
 
     left = (slack_x / 2.0) * (1.0 + pan_x)
     top = (slack_y / 2.0) * (1.0 + pan_y)
+    eps = 1e-6
+    if left >= -eps and top >= -eps and left + cw <= sw + eps and top + ch <= sh + eps:
+        # Inside the photo: resize straight from the fractional box, so sub-pixel moves (1/4 px nudges) show
+        box = (max(left, 0.0), max(top, 0.0), min(left + cw, float(sw)), min(top + ch, float(sh)))
+        return src_img.resize((target_w, target_h), Image.Resampling.LANCZOS, box=box)
     cropped = src_img.crop((left, top, left + cw, top + ch))  # beyond the photo: black / transparent
     return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
@@ -320,7 +325,9 @@ def calibrate_corners(parent, corners, image=None, framing=None):
     up with what is already painted (after a bump); Space hides/shows it.
     framing: optional {"move": f(dx, dy), "zoom": f(factor), "image": f() -> framed photo}, so the photo can be
     moved (drag away from the handles; dx, dy as fractions of the canvas) and zoomed (wheel, +/-) on the canvas.
+    With framing, the photo is a 5th thing to select (5, P or Tab): arrows then move it instead of a handle.
     """
+    PHOTO = 4  # st["sel"] value meaning "the photo" rather than a corner
     if not _base_font_sizes:  # normally done at startup by main()
         apply_text_size(parent, saved_text_size())
     win = tk.Toplevel(parent)
@@ -371,8 +378,10 @@ def calibrate_corners(parent, corners, image=None, framing=None):
         photo = warped_image(scr, ok) if st["show_img"] else None
         if photo:
             cv.create_image(0, 0, image=photo, anchor="nw")
+        photo_sel = st["sel"] == PHOTO
         cv.create_polygon(*[c for p in scr for c in p], fill="" if photo else "#1c1c1c",
-                          outline="#ffffff" if ok else "#ff3030", width=1)
+                          outline="#ff3030" if not ok else "#ffd000" if photo_sel else "#ffffff",
+                          width=2 if photo_sel else 1)
         for i in range(4 if not photo else 0):  # lines joining opposite edge midpoints: a quick check of the perspective
             p, q = scr[i], scr[(i + 1) % 4]
             r, t = scr[(i + 2) % 4], scr[(i + 3) % 4]
@@ -389,15 +398,22 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             n = (dx * dx + dy * dy) ** 0.5 or 1.0
             cv.create_text(x + 56 * dx / n, y + 56 * dy / n, text=str(i + 1), fill=col, font="HandleFont")
         if st["help"]:
-            p = pts[st["sel"]]
+            if photo_sel:
+                status = "Photo selected (yellow outline): arrows move it, +/- zoom it" + (
+                    f"    zoom {framing['state']()['zoom']:.3f}" if "state" in framing else "")
+            else:
+                p = pts[st["sel"]]
+                status = f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}"
             lines = [
                 "Drag this window onto the projector, then press F for full screen.",
                 "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
-                "Arrow keys nudge the yellow handle 1 px (Shift: 10 px, Alt: 1/4 px). Tab or 1-4 picks a handle.",
+                "Arrow keys nudge the yellow one 1 px (Shift: 10 px, Alt: 1/4 px). "
+                + ("Tab, 1-4 or 5/P (photo) picks one." if framing else "Tab or 1-4 picks a handle."),
                 *(["Space = photo on/off: line it up with what is already painted."] if image is not None else []),
-                *(["Move the photo: drag away from the handles.  Zoom it: mouse wheel or +/-."] if framing else []),
+                *(["Move the photo: drag away from the handles.  Zoom it: mouse wheel (5%), "
+                   "+/- (1%), Alt +/- (0.1%)."] if framing else []),
                 "Enter = save    Esc = cancel    H = hide this text",
-                f"{CORNER_NAMES[st['sel']]}: {p[0]:g}, {p[1]:g}" + ("" if ok else "    (corners are crossed or out of order)"),
+                status + ("" if ok else "    (corners are crossed or out of order)"),
             ]
             cv.create_text(cx, cy, text="\n".join(lines), fill="#bbbbbb", justify="center", font="OverlayFont",
                            width=max(200, cv.winfo_width() - 40))  # wrap to the window
@@ -414,10 +430,15 @@ def calibrate_corners(parent, corners, image=None, framing=None):
 
     def on_press(e):
         i, dist = nearest(e.x, e.y)
-        st["sel"] = i
         st["drag"] = dist < 80
         st["move"] = (e.x, e.y) if not st["drag"] and framing and quad_is_valid(pts) else None
+        st["sel"] = PHOTO if st["move"] else i
         redraw()
+
+    def canvas_size_proj():
+        """The canvas width and height in projector pixels (mean of opposite edges of the corner quad)."""
+        d = lambda a, b: ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+        return (d(pts[0], pts[1]) + d(pts[3], pts[2])) / 2, (d(pts[0], pts[3]) + d(pts[1], pts[2])) / 2
 
     def on_motion(e):
         if st["drag"]:
@@ -445,16 +466,25 @@ def calibrate_corners(parent, corners, image=None, framing=None):
         k = e.keysym
         step = 0.25 if e.state & ALT_MASK else 10 if e.state & 0x1 else 1
         moves = {"Left": (-step, 0), "Right": (step, 0), "Up": (0, -step), "Down": (0, step)}
-        if k in moves:
+        if k in moves and st["sel"] == PHOTO:
+            cw, ch = canvas_size_proj()
+            if cw > 1 and ch > 1 and quad_is_valid(pts):
+                dx, dy = moves[k]
+                framing["move"](dx / cw, dy / ch)  # projector px -> fractions of the canvas
+                new_framing()
+            return "break"
+        elif k in moves:
             p = pts[st["sel"]]
             dx, dy = moves[k]
             pts[st["sel"]] = [round(min(max(p[0] + dx, 0.0), PROJ_W - 1.0), 2),
                               round(min(max(p[1] + dy, 0.0), PROJ_H - 1.0), 2)]
         elif k in ("Tab", "ISO_Left_Tab"):  # Shift+Tab: ISO_Left_Tab on Linux, Tab + Shift on Windows
             back = k == "ISO_Left_Tab" or e.state & 0x1
-            st["sel"] = (st["sel"] + (-1 if back else 1)) % 4
+            st["sel"] = (st["sel"] + (-1 if back else 1)) % (5 if framing else 4)
         elif k in ("1", "2", "3", "4"):
             st["sel"] = int(k) - 1
+        elif framing and (k in ("5", "KP_5") or k.lower() == "p"):
+            st["sel"] = PHOTO
         elif k.lower() == "f" or k == "F11":
             st["full"] = not st["full"]
             win.attributes("-fullscreen", st["full"])
@@ -463,7 +493,8 @@ def calibrate_corners(parent, corners, image=None, framing=None):
         elif k == "space" and image is not None:
             st["show_img"] = not st["show_img"]
         elif k in ("plus", "equal", "KP_Add", "minus", "KP_Subtract") and framing:
-            framing["zoom"](1 / 1.05 if k in ("minus", "KP_Subtract") else 1.05)
+            f = 1.001 if e.state & ALT_MASK else 1.01  # small steps; the mouse wheel does 5%
+            framing["zoom"](1 / f if k in ("minus", "KP_Subtract") else f)
             new_framing()
             return "break"
         elif k in ("Return", "KP_Enter"):
@@ -1399,7 +1430,8 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
             update_preview()
 
         pts = calibrate_corners(dialog, start, framed_photo(dims),
-                                {"move": move, "zoom": zoom, "image": lambda: framed_photo(dims)})
+                                {"move": move, "zoom": zoom, "image": lambda: framed_photo(dims),
+                                 "state": lambda: {"zoom": zoom_var.get()}})
         dialog.grab_set()  # the corner window took the grab
         if not pts:  # cancelled: the framing goes back too
             for var, v in zip((pan_x_var, pan_y_var, zoom_var), before):
