@@ -61,17 +61,17 @@ land as a rectangle exactly on the canvas. It replaces the ruler calibration.
    **Set Corners on Projector...**. Drag the window onto the projector and press
    **F** for full screen.
 4. Drag handles 1-4 onto the canvas corners (1 = top-left, clockwise). Arrow keys
-   nudge 1 px, Shift+arrows 10 px, Alt+arrows 1/4 px (the edge softens slightly
+   nudge 1 px, Shift+arrows 10 px, Ctrl+arrows 1/4 px (Alt also works on Linux) (the edge softens slightly
    rather than jumping), Tab or 1-4 picks a handle, H hides the help.
    The photo is shown warped onto the handles as you move them; **Space** hides
    or shows it. To adjust the framing right on the canvas, drag the photo
    (away from the handles) to move it, and use the mouse wheel (5% steps) or
    **=** and **-** to zoom it: the photo grows or shrinks by 1 px at the
    canvas's left and right edges (**Shift**: 10 px, so **+** on a US keyboard;
-   **Alt**: 1/4 px). The dialog's sliders follow.
+   **Ctrl**: 1/4 px). The dialog's sliders follow.
    For fine moves, press **5** or **P** (or Tab past handle 4) to select the
    photo (yellow outline): the arrow keys then move the photo instead of a
-   handle, by the same steps (1 px, Shift 10 px, Alt 1/4 px). **1-4** goes back
+   handle, by the same steps (1 px, Shift 10 px, Ctrl 1/4 px). **1-4** goes back
    to the handles. The photo can be moved past the canvas edge (bare canvas
    shows on the other side); **Reset Center & Zoom** or **Fit Whole Photo** in the
    dialog undoes that. **Enter** saves, **Esc** cancels (and puts the framing back too).

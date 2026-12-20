@@ -14,6 +14,14 @@ from tkinter import ttk, filedialog, messagebox
 
 IS_WINDOWS = sys.platform == "win32"
 ALT_MASK = 0x20000 if IS_WINDOWS else 0x8  # Tk event.state bit for Alt (on Windows 0x8 is Num Lock)
+# Fine (1/4 px) steps: Ctrl, or Alt. Windows doesn't pass Alt+key to Tk 9 at all (it is the menu key there).
+FINE_MASK = ALT_MASK | 0x4
+# Tk 9 on Windows reports some keysyms as the character ('+') instead of the name ('plus')
+_KEY_NAMES = {"+": "plus", "=": "equal", "-": "minus", "_": "underscore", ".": "period"}
+
+def keyname(e):
+    """e.keysym, with Tk 9's character keysyms ('+', '-') mapped to the usual names ('plus', 'minus')."""
+    return _KEY_NAMES.get(e.keysym, e.keysym)
 
 if IS_WINDOWS:
     # Without this, Windows stretches the window on 125%/150% displays: blurry, and screen pixels
@@ -413,11 +421,11 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             lines = [
                 "Drag this window onto the projector, then press F for full screen.",
                 "Drag each numbered handle onto the matching canvas corner (1 = top-left, clockwise).",
-                "Arrow keys nudge the yellow one 1 px (Shift: 10 px, Alt: 1/4 px). "
+                "Arrow keys nudge the yellow one 1 px (Shift: 10 px, Ctrl: 1/4 px). "
                 + ("Tab, 1-4 or 5/P (photo) picks one." if framing else "Tab or 1-4 picks a handle."),
                 *(["Space = photo on/off: line it up with what is already painted."] if image is not None else []),
                 *(["Move the photo: drag away from the handles (it can go past the canvas edge).",
-                   "Zoom it: mouse wheel (5%), or = and - by 1 px at the edges (Shift: 10 px, Alt: 1/4 px)."]
+                   "Zoom it: mouse wheel (5%), or = and - by 1 px at the edges (Shift: 10 px, Ctrl: 1/4 px)."]
                   if framing else []),
                 "Enter = save    Esc = cancel    H = hide this text",
                 status + ("" if ok else "    (corners are crossed or out of order)"),
@@ -449,7 +457,7 @@ def calibrate_corners(parent, corners, image=None, framing=None):
 
     def on_motion(e):
         if st["drag"]:
-            pts[st["sel"]] = [round(v * 4) / 4 for v in to_proj(e.x, e.y)]  # 1/4 px, like Alt+arrow
+            pts[st["sel"]] = [round(v * 4) / 4 for v in to_proj(e.x, e.y)]  # 1/4 px, like Ctrl+arrow
             redraw()
         elif st["move"]:
             scr = [to_screen(p) for p in pts]
@@ -470,8 +478,8 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             new_framing()
 
     def on_key(e):
-        k = e.keysym
-        step = 0.25 if e.state & ALT_MASK else 10 if e.state & 0x1 else 1
+        k = keyname(e)
+        step = 0.25 if e.state & FINE_MASK else 10 if e.state & 0x1 else 1
         moves = {"Left": (-step, 0), "Right": (step, 0), "Up": (0, -step), "Down": (0, step)}
         if k in moves and st["sel"] == PHOTO:
             cw, ch = canvas_size_proj()
@@ -501,7 +509,7 @@ def calibrate_corners(parent, corners, image=None, framing=None):
             st["show_img"] = not st["show_img"]
         elif k in ("plus", "equal", "KP_Add", "minus", "underscore", "KP_Subtract") and framing:
             # Like the arrows: the photo grows / shrinks by `step` projector px at the canvas's left and right
-            # edges (1 px, Shift 10, Alt 1/4). On a US keyboard + is Shift+=, so = is 1 px and + is 10 px.
+            # edges (1 px, Shift 10, Ctrl 1/4). On a US keyboard + is Shift+=, so = is 1 px and + is 10 px.
             cw, _ch = canvas_size_proj()
             f = 1 + 2 * step / cw if cw > 1 and quad_is_valid(pts) else 1.01
             framing["zoom"](1 / f if k in ("minus", "underscore", "KP_Subtract") else f)
@@ -576,7 +584,7 @@ def show_on_projector(parent, images, start="paint"):
         cv.configure(cursor="none" if st["full"] else "")
 
     def on_key(e):
-        k = e.keysym.lower()
+        k = keyname(e).lower()
         if k in ("space", "b", "period"):
             st["blank"] = not st["blank"]
         elif k == "a" and "align" in images:
@@ -1035,7 +1043,7 @@ def trace_with_camera(parent, image, dims=None):
         zoom_at(e.x, e.y, 1.25 if up else 1 / 1.25)
 
     def on_key(e):
-        k = e.keysym
+        k = keyname(e)
         moves = {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}
         if k in moves and st["edit"] and pts:
             step = 10 if e.state & 0x1 else 1
@@ -1699,10 +1707,15 @@ def open_editor_dialog(root, src_img, out_dir=None, photo_key=None):
     ttk.Label(size_row, text="Text size:").pack(side="left", padx=(0, 6))
     make_button(size_row, "A\u2212", lambda: change_text_size(-1), S).pack(side="left", padx=(0, 4))
     make_button(size_row, "A+", lambda: change_text_size(+1), S).pack(side="left")
-    for keys, step in ((("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"), +1),
-                       (("<Control-minus>", "<Control-KP_Subtract>"), -1), (("<Control-0>",), 0)):
-        for key in keys:
-            dialog.bind(key, lambda _e, st=step: change_text_size(st))
+    def text_size_key(e):
+        """Ctrl +/- (or =) and Ctrl 0. Checked by name, as Tk 9 on Windows reports '+' for plus."""
+        step = {"plus": 1, "equal": 1, "KP_Add": 1, "minus": -1, "KP_Subtract": -1, "0": 0}.get(keyname(e))
+        if step is None:
+            return None
+        change_text_size(step)
+        return "break"
+
+    dialog.bind("<Control-KeyPress>", text_size_key)
 
     btn_row = ttk.Frame(main_frame)
     btn_row.grid(row=1, column=1, sticky="e", pady=(14, 0))
